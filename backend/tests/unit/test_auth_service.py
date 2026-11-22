@@ -252,7 +252,7 @@ async def test_get_current_user_rejects_an_invalid_token() -> None:
 
 @pytest.mark.asyncio
 async def test_create_anonymous_session_creates_unique_users() -> None:
-    service, user_repo, _ = _make_service()
+    service, user_repo, _, _ = _make_service()
 
     tokens_a = await service.create_anonymous_session()
     tokens_b = await service.create_anonymous_session()
@@ -273,7 +273,7 @@ async def test_create_anonymous_session_creates_unique_users() -> None:
 
 @pytest.mark.asyncio
 async def test_create_anonymous_session_refresh_preserves_user() -> None:
-    service, _, _ = _make_service()
+    service, _, _, token_service = _make_service()
 
     tokens = await service.create_anonymous_session()
     initial_user = await service.get_current_user(access_token=tokens.access_token)
@@ -282,4 +282,9 @@ async def test_create_anonymous_session_refresh_preserves_user() -> None:
     refreshed_user = await service.get_current_user(access_token=refreshed_tokens.access_token)
 
     assert refreshed_user.id == initial_user.id
-    assert refreshed_tokens.access_token != tokens.access_token
+    assert refreshed_tokens.access_token
+    assert refreshed_tokens.refresh_token != tokens.refresh_token
+    assert len(token_service.issued_for) == 2
+
+    with pytest.raises(InvalidTokenError):
+        await service.refresh(refresh_token=tokens.refresh_token)

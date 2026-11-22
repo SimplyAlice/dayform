@@ -9,11 +9,16 @@ before there's anything meaningful to check, would be premature.
 
 from __future__ import annotations
 
+import asyncio
+from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
 import redis.asyncio as redis
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from fastapi import APIRouter, Depends, Response, status
+from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.core.config import Settings, get_settings
@@ -21,6 +26,35 @@ from app.infrastructure.cache.redis import get_redis_pool
 from app.infrastructure.db.session import get_engine
 
 router = APIRouter(tags=["health"])
+
+DB_READINESS_TIMEOUT_SECONDS = 3.5
+
+
+def _resolve_alembic_ini() -> Path:
+    """Locate the repository's ``alembic.ini`` regardless of process working directory."""
+    cwd = Path.cwd()
+    for candidate in (cwd / "alembic.ini", cwd / "backend" / "alembic.ini"):
+        if candidate.is_file():
+            return candidate.resolve()
+    return (Path(__file__).resolve().parents[3] / "alembic.ini").resolve()
+
+
+@lru_cache(maxsize=1)
+def get_expected_alembic_heads() -> frozenset[str]:
+    """Return the exact Alembic script head revision(s) expected by the deployed code."""
+    alembic_ini = _resolve_alembic_ini()
+    if not alembic_ini.is_file():
+        msg = f"Alembic configuration file not found: {alembic_ini}"
+        raise FileNotFoundError(msg)
+
+    cfg = Config(str(alembic_ini))
+    raw_script_location = cfg.get_main_option("script_location") or "alembic"
+    script_path = Path(raw_script_location)
+    if not script_path.is_absolute():
+        script_path = (alembic_ini.parent / script_path).resolve()
+    cfg.set_main_option("script_location", str(script_path))
+
+    return frozenset(ScriptDirectory.from_config(cfg).get_heads())
 
 
 class HealthResponse(BaseModel):
@@ -53,34 +87,73 @@ async def health(settings: Annotated[Settings, Depends(get_settings)]) -> Health
     return HealthResponse(status="ok", service=settings.project_name, version=settings.version)
 
 
+async def _check_database_readiness() -> tuple[str, str | None, frozenset[str]]:
+    """Verify PostgreSQL connectivity and read all applied Alembic revisions."""
+    engine = get_engine()
+    async with engine.connect() as conn:
+        await conn.execute(text("SELECT 1"))
+        try:
+            result = await conn.execute(text("SELECT version_num FROM alembic_version"))
+            applied_revisions = frozenset(
+                str(rev).strip() for rev in result.scalars().all() if rev and str(rev).strip()
+            )
+            alembic_head = ", ".join(sorted(applied_revisions)) if applied_revisions else None
+        except Exception:
+            applied_revisions = frozenset()
+            alembic_head = "unmigrated"
+    return "connected", alembic_head, applied_revisions
+
+
 @router.get("/health/ready", response_model=ReadinessResponse, summary="Readiness check")
-async def readiness(settings: Annotated[Settings, Depends(get_settings)]) -> ReadinessResponse:
-    """Return readiness status verifying DB, Alembic migration head, and Redis connectivity."""
-    db_status = "error"
-    alembic_head: str | None = None
+async def readiness(
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ReadinessResponse:
+    """Return readiness status verifying DB connectivity, exact Alembic head(s), and optional Redis."""
     try:
-        engine = get_engine()
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-            db_status = "connected"
-            try:
-                result = await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
-                alembic_head = result.scalar_one_or_none()
-            except Exception:
-                alembic_head = "unmigrated"
+        db_status, alembic_head, applied_revisions = await asyncio.wait_for(
+            _check_database_readiness(),
+            timeout=DB_READINESS_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        db_status = "error: TimeoutError"
+        alembic_head = None
+        applied_revisions = frozenset()
     except Exception as exc:
         db_status = f"error: {type(exc).__name__}"
+        alembic_head = None
+        applied_revisions = frozenset()
 
-    redis_status = "error"
     try:
-        pool = get_redis_pool()
-        client = redis.Redis(connection_pool=pool)
-        if await client.ping():
-            redis_status = "connected"
-    except Exception as exc:
-        redis_status = f"error: {type(exc).__name__}"
+        expected_heads = get_expected_alembic_heads()
+    except Exception:
+        expected_heads = frozenset()
 
-    overall_status = "ok" if db_status == "connected" and redis_status == "connected" else "degraded"
+    if not settings.redis_url:
+        redis_status = "not_configured"
+    else:
+        redis_status = "error"
+        client: redis.Redis | None = None
+        try:
+            pool = get_redis_pool()
+            if pool is None:
+                redis_status = "not_configured"
+            else:
+                client = redis.Redis(connection_pool=pool)
+                if await asyncio.wait_for(client.ping(), timeout=2.0):
+                    redis_status = "connected"
+        except Exception as exc:
+            redis_status = f"error: {type(exc).__name__}"
+        finally:
+            if client is not None:
+                await client.aclose()
+
+    migrations_current = bool(expected_heads) and applied_revisions == expected_heads
+    db_ready = db_status == "connected" and migrations_current
+    redis_ready = redis_status in {"connected", "not_configured"}
+    overall_status = "ok" if db_ready and redis_ready else "degraded"
+    if overall_status != "ok":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     return ReadinessResponse(
         status=overall_status,
@@ -90,40 +163,3 @@ async def readiness(settings: Annotated[Settings, Depends(get_settings)]) -> Rea
         alembic_head=alembic_head,
         redis=redis_status,
     )
-
-
-class MigrateResponse(BaseModel):
-    """Shape of the migration response."""
-
-    success: bool
-    output: str
-    error: str | None
-
-
-@router.post("/health/migrate", response_model=MigrateResponse, summary="Trigger database migrations")
-async def trigger_migration() -> MigrateResponse:
-    """Run Alembic migrations up to head against the connected database."""
-    import os
-    import subprocess
-    import sys
-
-    alembic_dir = "backend" if os.path.exists("backend/alembic.ini") else "."
-    try:
-        res = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=alembic_dir,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        return MigrateResponse(
-            success=res.returncode == 0,
-            output=res.stdout,
-            error=res.stderr if res.returncode != 0 else None,
-        )
-    except Exception as exc:
-        return MigrateResponse(
-            success=False,
-            output="",
-            error=str(exc),
-        )

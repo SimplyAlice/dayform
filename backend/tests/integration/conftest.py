@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 
@@ -31,6 +31,7 @@ from app.core.config import get_settings
 # Base.metadata before create_all()/drop_all() run below.
 from app.infrastructure.db import models  # noqa: F401
 from app.infrastructure.db.base import Base
+from app.infrastructure.db.session import create_db_engine
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ async def db_engine() -> AsyncGenerator[AsyncEngine]:
     opening a session on top of it.
     """
     settings = get_settings()
-    engine: AsyncEngine = create_async_engine(settings.database_url)
+    engine: AsyncEngine = create_db_engine(settings)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     try:
@@ -62,7 +63,7 @@ async def db_session() -> AsyncGenerator[AsyncSession]:
     block undoes everything the test did before the tables are dropped.
     """
     settings = get_settings()
-    engine: AsyncEngine = create_async_engine(settings.database_url)
+    engine: AsyncEngine = create_db_engine(settings)
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -4,7 +4,8 @@ services:
     runtime: python
     plan: free
     buildCommand: cd backend && pip install -r requirements.txt
-    startCommand: cd backend && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: cd backend && python -m app.infrastructure.db.migrate && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health/ready
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
@@ -17,29 +18,14 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL
-        fromDatabase:
-          name: dayform-db
-          property: connectionString
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: dayform-redis
-          property: connectionString
+        sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
       - key: BACKEND_CORS_ORIGINS
-        value: '["http://localhost:5173", "https://dayform-live.vercel.app"]'
+        sync: false
+      - key: BACKEND_CORS_ORIGIN_REGEX
+        sync: false
       - key: LOG_LEVEL
         value: INFO
       - key: PLANNING_PROVIDER
         value: openstreetmap
-
-  - type: keyvalue
-    name: dayform-redis
-    plan: free
-    ipAllowList: []
-    maxmemoryPolicy: allkeys-lru
-
-databases:
-  - name: dayform-db
-    databaseName: dayform
-    user: dayform
-    plan: free

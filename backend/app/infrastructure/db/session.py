@@ -14,7 +14,25 @@ from functools import lru_cache
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, resolve_asyncpg_connect_config
+
+
+def create_db_engine(settings: Settings) -> AsyncEngine:
+    """Create an `AsyncEngine` configured for PostgreSQL / Neon + asyncpg.
+
+    Applies validated SSL/TLS `connect_args`, disables prepared-statement caches
+    automatically when targeting a Neon `-pooler` (PgBouncer transaction-mode)
+    endpoint, preserves `pool_pre_ping=True`, and recycles idle connections via
+    `pool_recycle` ahead of serverless scale-to-zero suspension.
+    """
+    conn_cfg = resolve_asyncpg_connect_config(settings.database_url)
+    return create_async_engine(
+        conn_cfg.sqlalchemy_url,
+        echo=settings.debug,
+        pool_pre_ping=True,
+        pool_recycle=settings.db_pool_recycle_seconds,
+        connect_args=conn_cfg.connect_args,
+    )
 
 
 @lru_cache
@@ -27,11 +45,7 @@ def get_engine() -> AsyncEngine:
     managed Postgres instance) by validating a connection before use.
     """
     settings: Settings = get_settings()
-    return create_async_engine(
-        settings.database_url,
-        echo=settings.debug,
-        pool_pre_ping=True,
-    )
+    return create_db_engine(settings)
 
 
 @lru_cache
