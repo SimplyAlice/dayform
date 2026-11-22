@@ -18,6 +18,8 @@ import {
   getTradeOffNote,
   resolveStopLocation,
   travelMinutesForItems,
+  formatCapeTownClock,
+  toCapeTownIsoTimestamp,
 } from '../utils/itineraryBuilder';
 import { orchestratePlan } from '../api/planning';
 import { explicitArea, explainOrder, explainStop, planReadiness } from '../utils/planVoice';
@@ -69,22 +71,14 @@ function describeOrigin(origin: string): string {
   return looksLikeCoords ? 'your current location' : origin;
 }
 
-/** Combine a proposed stop's HH:MM slot with the plan's calendar date into an ISO instant. */
-function toIsoTimestamp(baseDate: Date, hhmm?: string): string | null {
-  if (!hhmm) return null;
-  const [h, m] = hhmm.split(':').map((v) => parseInt(v, 10));
-  if (Number.isNaN(h) || Number.isNaN(m)) return null;
-  const d = new Date(baseDate);
-  d.setHours(h, m, 0, 0);
-  return d.toISOString();
+/** Combine a proposed stop's HH:MM slot with the plan's Cape Town calendar date into an ISO instant. */
+function toIsoTimestamp(baseDate: Date | string, hhmm?: string): string | null {
+  return toCapeTownIsoTimestamp(baseDate, hhmm);
 }
 
-/** Render an ISO instant as a local HH:MM clock time. */
+/** Render an ISO instant as a Cape Town HH:MM clock time. */
 function formatClock(iso?: string | null): string | null {
-  if (!iso) return null;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
+  return formatCapeTownClock(iso);
 }
 
 function venueActionIcon(actionType: string) {
@@ -295,7 +289,7 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
     .join('~');
 
   useEffect(() => {
-    const baseDate = plan.context?.start_time ? new Date(plan.context.start_time) : new Date();
+    const baseDateOrIso: Date | string = plan.context?.start_time || new Date();
 
     const stops = itinerary.items
       .map((it) => {
@@ -305,8 +299,8 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
           name: it.candidate.name,
           location,
           option_id: it.candidate.option_id,
-          start_time: toIsoTimestamp(baseDate, it.startTime),
-          end_time: toIsoTimestamp(baseDate, it.endTime),
+          start_time: toIsoTimestamp(baseDateOrIso, it.startTime),
+          end_time: toIsoTimestamp(baseDateOrIso, it.endTime),
           estimated_cost: it.costNumber,
           address: it.candidate.address || location,
           opening_hours: it.candidate.opening_hours ?? null,
@@ -600,6 +594,18 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
             </div>
           );
         })()}
+
+        {itinerary.tradeOffSummary && (
+          <div className="plan-conflict is-notice" role="status">
+            <div className="plan-conflict-head">
+              <IconAlertCircle size={13} />
+              <span>What was weighted or filtered</span>
+            </div>
+            <p className="plan-conflict-list" style={{ paddingLeft: 0, listStyle: 'none' }}>
+              {itinerary.tradeOffSummary}
+            </p>
+          </div>
+        )}
 
         {/* Where the day starts from. It changes the schedule, so it sits with
             the itinerary rather than being buried in settings — but it is a

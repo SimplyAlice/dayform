@@ -717,27 +717,6 @@ PLACES_CATALOG: tuple[Place, ...] = (
         phone="+27 21 426 2153",
         reservation_url="https://blacksheeprestaurant.co.za/reservations",
     ),
-    Place(
-        id=UUID("30000000-0000-0000-0000-000000000033"),
-        name="Kloof Street House",
-        location="Cape Town",
-        category=InformationCategory.FOOD,
-        description="Enchanting Victorian villa with lush fairy-lit garden courtyard serving brasserie-style dining, cocktails, and weekend jazz in Gardens.",
-        price_from=Decimal("195"),
-        opening_hours="Mon 12:00-23:00, Tue-Sun 10:00-23:00",
-        minimum_group_size=1,
-        maximum_group_size=10,
-        source="openstreetmap",
-        address="30 Kloof St, Gardens, Cape Town",
-        latitude=-33.9298,
-        longitude=18.4116,
-        operating_status="open",
-        freshness=FreshnessKind.RECENTLY_VERIFIED,
-        verified_at="2026-09",
-        source_url="https://www.kloofstreethouse.co.za/",
-        phone="+27 21 423 4413",
-        reservation_url="https://www.kloofstreethouse.co.za/reservations",
-    ),
 
     # --- SOUTHERN SUBURBS ------------------------------------------------------
     Place(
@@ -1203,7 +1182,14 @@ class OpenStreetMapInformationProvider(PlanningInformationProvider):
 
     async def get_place(self, place_id: UUID) -> Place | None:
         """Lookup place by UUID from the catalog or live cache."""
-        return next((p for p in PLACES_CATALOG if p.id == place_id), None)
+        found = next((p for p in PLACES_CATALOG if p.id == place_id), None)
+        if found is not None:
+            return found
+        for cached_places in self._cache.values():
+            cached = next((p for p in cached_places if p.id == place_id), None)
+            if cached is not None:
+                return cached
+        return None
 
     async def get_activity(self, activity_id: UUID) -> Activity | None:
         """Lookup activity by UUID from the catalog."""

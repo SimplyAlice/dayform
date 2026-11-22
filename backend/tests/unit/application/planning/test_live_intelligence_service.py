@@ -362,3 +362,66 @@ async def test_health_check_unknown_availability_preservation(mock_planning_serv
     assert avail_signal is not None
     assert avail_signal.is_meaningful_change is False
     assert "unknown" in avail_signal.message
+
+
+@pytest.mark.asyncio
+async def test_health_check_converts_utc_stop_times_to_cape_town(
+    mock_planning_service, mock_adaptation_service
+) -> None:
+    from datetime import UTC
+
+    user_id = uuid4()
+    plan_id = uuid4()
+    # 13:00 UTC is 15:00 SAST in Cape Town; venue closing at 14:00 SAST must trigger CLOSING_EARLY.
+    utc_start = datetime(2026, 9, 26, 13, 0, tzinfo=UTC)
+    utc_end = datetime(2026, 9, 26, 14, 30, tzinfo=UTC)
+
+    plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="Museum afternoon",
+        status=PlanStatus.READY,
+        context=PlanningContext(plan_id=plan_id, start_time=utc_start),
+        items=[
+            PlanItem(
+                id=uuid4(),
+                plan_id=plan_id,
+                name="District Six Museum",
+                item_type=PlanItemType.ACTIVITY,
+                start_time=utc_start,
+                end_time=utc_end,
+                position=0,
+            )
+        ],
+    )
+    mock_planning_service.get_plan.return_value = plan
+
+    weather_provider = LiveWeatherProvider(enable_network=False)
+    venue_provider = LiveVenueStatusProvider()
+    venue_provider.set_venue_override("District Six Museum", closing_time="14:00")
+    mock_adaptation_service.propose_adaptation.return_value = PlanAdaptation(
+        plan_id=plan_id,
+        changes_detected=[],
+        narrative_summary="Alternative museum suggested",
+        diffs=[],
+    )
+
+    service = LiveIntelligenceService(
+        planning_service=mock_planning_service,
+        adaptation_service=mock_adaptation_service,
+        weather_provider=weather_provider,
+        venue_provider=venue_provider,
+    )
+
+    result = await service.check_plan_health(user_id, plan_id)
+    assert result.health_status is PlanHealthStatus.ACTION_REQUIRED
+    assert any(s.change_type is LiveChangeType.CLOSING_EARLY for s in result.signals)
+
+    # 11:00 UTC -> 13:00 SAST start, 12:00 UTC -> 14:00 SAST end with 17:00 close remains healthy.
+    plan.items[0].start_time = datetime(2026, 9, 26, 11, 0, tzinfo=UTC)
+    plan.items[0].end_time = datetime(2026, 9, 26, 12, 0, tzinfo=UTC)
+    venue_provider.set_venue_override("District Six Museum", closing_time="17:00")
+
+    healthy_result = await service.check_plan_health(user_id, plan_id)
+    assert healthy_result.health_status is PlanHealthStatus.HEALTHY
+

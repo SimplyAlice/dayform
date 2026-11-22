@@ -253,5 +253,35 @@ def test_criteria_from_plan_derives_category_group_and_duration_constraints() ->
     assert criteria.maximum_duration_minutes == 90
 
 
+def test_criteria_from_plan_carries_time_confidence_places_and_filters_internal_tags() -> None:
+    plan_id = uuid4()
+    plan = _plan(
+        context=PlanningContext(plan_id=plan_id, location="Cape Town", group_size=2),
+        constraints=[
+            Constraint(plan_id=plan_id, type=ConstraintType.PREFERENCE, value="budget_per_person"),
+            Constraint(plan_id=plan_id, type=ConstraintType.PREFERENCE, value="occasion:date"),
+            Constraint(plan_id=plan_id, type=ConstraintType.PREFERENCE, value="descriptor:cozy"),
+            Constraint(plan_id=plan_id, type=ConstraintType.PREFERENCE, value="budget_priority:spend_most_on_dinner"),
+            Constraint(plan_id=plan_id, type=ConstraintType.PREFERENCE, value="romantic"),
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="time_confidence:exact"),
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="requested_place:Kloof Street House"),
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="requirement:historic_streets"),
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="exclude:no_alcohol"),
+        ],
+    )
+    plan.id = plan_id
+
+    criteria = criteria_from_plan(plan)
+
+    assert criteria.time_confidence == "exact"
+    assert criteria.requested_places == ("Kloof Street House",)
+    assert criteria.experience_requirements == ("historic_streets",)
+    assert criteria.semantic_descriptors == ("cozy",)
+    assert criteria.exclusions == ("no_alcohol",)
+    assert criteria.occasion == "date"
+    assert criteria.priority_note == "spend_most_on_dinner"
+    assert criteria.preferences == ("romantic",)
+
+
 def _existing_item(plan: Plan, position: int) -> PlanItem:
     return PlanItem(plan_id=plan.id, name="Existing", item_type=PlanItemType.OTHER, position=position)

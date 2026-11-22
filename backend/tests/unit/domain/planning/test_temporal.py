@@ -1,10 +1,12 @@
-from datetime import time
+from datetime import UTC, datetime, time, timedelta
 from app.domain.entities.planning.temporal import (
+    CAPE_TOWN_TZ,
     DayOfWeek,
     TimeRange,
     DaySchedule,
     OpeningHoursSchedule,
     parse_opening_hours,
+    to_cape_town,
 )
 
 
@@ -76,3 +78,43 @@ def test_parse_opening_hours_unknown():
     sched_empty = parse_opening_hours("")
     assert sched_empty.is_unknown is True
     assert sched_empty.can_accommodate("Saturday", "11:00") is None
+
+
+def test_to_cape_town_converts_utc_and_preserves_naive_wall_clock():
+    utc_dt = datetime(2026, 11, 14, 6, 30, tzinfo=UTC)
+    converted = to_cape_town(utc_dt)
+    assert converted.hour == 8
+    assert converted.minute == 30
+    assert converted.utcoffset() == timedelta(hours=2)
+
+    naive_dt = datetime(2026, 11, 14, 14, 15)
+    attached = to_cape_town(naive_dt)
+    assert attached.hour == 14
+    assert attached.minute == 15
+    assert attached.utcoffset() == timedelta(hours=2)
+
+
+def test_day_of_week_from_string_supports_iso_dates_and_relative_days():
+    assert DayOfWeek.from_string("2026-11-14") is DayOfWeek.SATURDAY
+    assert DayOfWeek.from_string("2026-11-15") is DayOfWeek.SUNDAY
+    assert DayOfWeek.from_string("invalid-date") is None
+
+    expected_today = DayOfWeek.from_string(datetime.now(CAPE_TOWN_TZ).strftime("%A"))
+    expected_tomorrow = DayOfWeek.from_string(
+        (datetime.now(CAPE_TOWN_TZ) + timedelta(days=1)).strftime("%A")
+    )
+    assert DayOfWeek.from_string("Today") is expected_today
+    assert DayOfWeek.from_string("Tomorrow") is expected_tomorrow
+
+
+def test_parse_opening_hours_comma_split_shifts_and_window_accommodation():
+    sched = parse_opening_hours("Daily 12:00-14:00, 18:30-20:30")
+    assert sched.is_unknown is False
+    assert sched.can_accommodate("Saturday", "12:30", 60) is True
+    assert sched.can_accommodate("Saturday", "16:00", 60) is False
+    assert sched.can_accommodate("Saturday", "19:00", 60) is True
+
+    split_sched = parse_opening_hours("Tue-Sat 12:00-14:30 & 18:00-22:30")
+    assert split_sched.can_accommodate("Saturday", "16:00", 60) is False
+    assert split_sched.can_accommodate_window("Saturday", "14:00", "19:00", 60) is True
+    assert split_sched.can_accommodate_window("Saturday", "14:45", "17:45", 60) is False

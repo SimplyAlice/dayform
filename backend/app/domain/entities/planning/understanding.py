@@ -53,6 +53,7 @@ class PlanningUnderstanding:
     # The distinct things the user asked for, kept separate from broad
     # categories so the final plan can show what it actually covered.
     experience_requirements: tuple[str, ...] = field(default_factory=tuple)
+    requested_places: tuple[str, ...] = field(default_factory=tuple)
     setting_preference: str | None = None
     weather_context: str | None = None
     ambiguities: tuple[str, ...] = field(default_factory=tuple)

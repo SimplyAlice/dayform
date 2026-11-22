@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import re
 from typing import Any
@@ -15,6 +15,7 @@ from app.domain.entities.planning.constraint import Constraint, ConstraintType
 from app.domain.entities.planning.context import PlanningContext
 from app.domain.entities.planning.plan import Plan
 from app.domain.entities.planning.plan_item import PlanItem
+from app.domain.entities.planning.temporal import CAPE_TOWN_TZ
 from app.domain.entities.planning.understanding import BudgetKind, PlanningUnderstanding
 
 
@@ -122,14 +123,26 @@ class PlanningService:
 
     async def create_plan_from_understanding(self, user_id: UUID, understanding: PlanningUnderstanding) -> Plan:
         constraints: list[ConstraintInput] = []
-        if understanding.budget_amount is not None:
+        effective_budget = (
+            understanding.budget_model.effective_limit(understanding.people_count or 1)
+            if understanding.budget_model is not None
+            else understanding.budget_amount
+        )
+        if effective_budget is not None:
             constraints.append(
                 ConstraintInput(
                     type=ConstraintType.BUDGET_MAX,
-                    value=f"R{understanding.budget_amount}",
-                    numeric_value=understanding.budget_amount,
+                    value=f"R{effective_budget}",
+                    numeric_value=effective_budget,
                 )
             )
+            if understanding.budget_model is not None and understanding.budget_model.per_person:
+                constraints.append(
+                    ConstraintInput(
+                        type=ConstraintType.PREFERENCE,
+                        value="budget_per_person",
+                    )
+                )
         if understanding.people_count is not None:
             constraints.append(
                 ConstraintInput(
@@ -173,6 +186,13 @@ class PlanningService:
                 ConstraintInput(
                     type=ConstraintType.REQUIREMENT,
                     value=f"requirement:{requirement}",
+                )
+            )
+        for place in understanding.requested_places:
+            constraints.append(
+                ConstraintInput(
+                    type=ConstraintType.REQUIREMENT,
+                    value=f"requested_place:{place}",
                 )
             )
         if understanding.setting_preference:
@@ -220,6 +240,13 @@ class PlanningService:
                 ConstraintInput(
                     type=ConstraintType.REQUIREMENT,
                     value=f"start_time:{understanding.start_time}",
+                )
+            )
+        if understanding.time_confidence:
+            constraints.append(
+                ConstraintInput(
+                    type=ConstraintType.REQUIREMENT,
+                    value=f"time_confidence:{understanding.time_confidence}",
                 )
             )
         if understanding.end_time:
@@ -378,8 +405,15 @@ class PlanningService:
             new_time_val = m_new_start.group(1)
             mer = m_new_start.group(2)
             parsed_start = DeterministicUnderstandingEngine._normalize_clock_time(new_time_val, mer)
-            new_constraints = [c for c in new_constraints if not (c.type is ConstraintType.REQUIREMENT and c.value.startswith("start_time:"))]
+            new_constraints = [
+                c for c in new_constraints
+                if not (
+                    c.type is ConstraintType.REQUIREMENT
+                    and (c.value.startswith("start_time:") or c.value.startswith("time_confidence:"))
+                )
+            ]
             new_constraints.append(ConstraintInput(type=ConstraintType.REQUIREMENT, value=f"start_time:{parsed_start}"))
+            new_constraints.append(ConstraintInput(type=ConstraintType.REQUIREMENT, value="time_confidence:exact"))
         elif m_start_later:
             curr_start_c = next((c for c in new_constraints if c.type is ConstraintType.REQUIREMENT and c.value.startswith("start_time:")), None)
             if curr_start_c:
@@ -430,6 +464,7 @@ class PlanningService:
                 end_time=new_end_dt,
                 group_size=new_group_size,
                 transport_mode=current_context.transport_mode,
+                origin=current_context.origin,
             )
         )
         # Synchronize plan title with updated budget, date, or time
@@ -467,8 +502,13 @@ def _generate_plan_title(understanding: PlanningUnderstanding) -> str:
     else:
         who = "Day Out"
 
-    if understanding.budget_amount is not None:
-        amount_str = f"R{understanding.budget_amount}"
+    effective_budget = (
+        understanding.budget_model.effective_limit(understanding.people_count or 1)
+        if understanding.budget_model is not None
+        else understanding.budget_amount
+    )
+    if effective_budget is not None:
+        amount_str = f"R{effective_budget}"
         if understanding.budget_kind == BudgetKind.HARD_MAX:
             budget_str = f"Under {amount_str}"
         elif understanding.budget_kind == BudgetKind.APPROXIMATE:
@@ -513,12 +553,18 @@ def _resolve_iso_datetime(date_str: str | None, time_str: str | None) -> datetim
     }
     base_year, base_month, base_day = 2026, 9, 21  # 2026-09-21 was Monday
     if date_str:
+        clean_date = date_str.lower().strip()
+        if clean_date == "today":
+            d = datetime.now(CAPE_TOWN_TZ).date()
+            return datetime(d.year, d.month, d.day, hour, minute)
+        if clean_date == "tomorrow":
+            d = (datetime.now(CAPE_TOWN_TZ) + timedelta(days=1)).date()
+            return datetime(d.year, d.month, d.day, hour, minute)
         try:
             dt = datetime.strptime(date_str.strip(), "%Y-%m-%d")
             return datetime(dt.year, dt.month, dt.day, hour, minute)
         except Exception:
             pass
-        clean_date = date_str.lower().strip()
         offset = weekday_offsets.get(clean_date)
         if offset is not None:
             day = base_day + offset

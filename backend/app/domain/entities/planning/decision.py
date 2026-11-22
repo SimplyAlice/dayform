@@ -131,6 +131,7 @@ class DecisionCriteria:
     exclusions: tuple[str, ...] = ()
     activity_types: tuple[InformationCategory, ...] = ()
     experience_requirements: tuple[str, ...] = ()
+    requested_places: tuple[str, ...] = ()
     semantic_descriptors: tuple[str, ...] = ()
     setting_preference: str | None = None
     weather_context: str | None = None
@@ -140,6 +141,7 @@ class DecisionCriteria:
     end_time: str | None = None
     deadline: str | None = None
     time_window: str | None = None
+    time_confidence: str | None = None
     duration_limit_minutes: int | None = None
     stretch_amount: Decimal | None = None
     priority_note: str | None = None

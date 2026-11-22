@@ -159,6 +159,7 @@ export interface UnderstandingRead {
   experience_requirements: string[];
   /** The same requirements in the user's language, index-aligned with the above. */
   experience_requirement_labels: string[];
+  requested_places?: string[];
   provenance: Record<string, string>;
 }
 
@@ -247,10 +248,8 @@ export interface CreatePlanFromIntentRequest {
   origin?: string;
   start_time?: string;
   transport_preference?: string;
-}
-
-export interface PlanModifyRequest {
-  request: string;
+  override_date?: boolean;
+  override_time?: boolean;
 }
 
 export interface SelectOptionRequest {
@@ -259,6 +258,11 @@ export interface SelectOptionRequest {
   position?: number | null;
   start_time?: string | null;
   end_time?: string | null;
+}
+
+export interface PlanModifyRequest {
+  request: string;
+  proposed_items?: SelectOptionRequest[];
 }
 
 export type ItemAction = 'kept' | 'replaced' | 'removed' | 'rescheduled' | 'added';
@@ -293,10 +297,13 @@ export interface PlanAdaptationRead {
   budget_delta?: number | string | null;
   is_feasible: boolean;
   feasibility_note?: string | null;
+  updated_budget_max?: number | string | null;
+  updated_location?: string | null;
 }
 
 export interface ApplyAdaptationRequest {
   request: string;
+  proposed_items?: SelectOptionRequest[];
 }
 
 export type ExecutionActionType =

@@ -4,10 +4,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.domain.entities.planning.decision import CandidateType
 from app.domain.entities.planning.plan_item import PlanItem, PlanItemType
+
+if TYPE_CHECKING:
+    from app.domain.entities.planning.constraint import Constraint
+    from app.domain.entities.planning.context import PlanningContext
 
 
 class ChangeType(str, Enum):
@@ -66,3 +71,6 @@ class PlanAdaptation:
     budget_delta: Decimal | None = None
     is_feasible: bool = True
     feasibility_note: str | None = None
+    updated_context: PlanningContext | None = None
+    updated_constraints: list[Constraint] | None = None
+    updated_budget_max: Decimal | None = None

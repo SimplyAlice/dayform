@@ -1,9 +1,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from enum import Enum
 import re
+from zoneinfo import ZoneInfo
+
+try:
+    CAPE_TOWN_TZ = ZoneInfo("Africa/Johannesburg")
+except Exception:
+    CAPE_TOWN_TZ = timezone(timedelta(hours=2))
+
+
+def to_cape_town(dt: datetime) -> datetime:
+    """Convert an instant to Cape Town wall-clock time without shifting naive wall clocks."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=CAPE_TOWN_TZ)
+    return dt.astimezone(CAPE_TOWN_TZ)
 
 
 class DayOfWeek(str, Enum):
@@ -37,7 +50,21 @@ class DayOfWeek(str, Enum):
             "sun": cls.SUNDAY,
             "sunday": cls.SUNDAY,
         }
-        return mapping.get(clean)
+        if clean in mapping:
+            return mapping[clean]
+        if clean == "today":
+            weekday = datetime.now(CAPE_TOWN_TZ).strftime("%A").lower()
+            return mapping.get(weekday)
+        if clean == "tomorrow":
+            weekday = (datetime.now(CAPE_TOWN_TZ) + timedelta(days=1)).strftime("%A").lower()
+            return mapping.get(weekday)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean):
+            try:
+                weekday = datetime.strptime(clean, "%Y-%m-%d").strftime("%A").lower()
+                return mapping.get(weekday)
+            except ValueError:
+                return None
+        return None
 
 
 ALL_DAYS = (
@@ -298,10 +325,16 @@ def parse_opening_hours(hours_str: str | None) -> OpeningHoursSchedule:
             days={d: DaySchedule(is_24h=True) for d in ALL_DAYS},
         )
 
-    # 2. "Daily HH:MM-HH:MM"
-    m_daily = re.match(r"^daily\s+(\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2})$", text, re.IGNORECASE)
+    # 2. "Daily HH:MM-HH:MM" (including split shifts like "Daily 12:00-14:00 & 18:00-20:30")
+    m_daily = re.match(r"^daily\s+(.+)$", text, re.IGNORECASE)
     if m_daily:
-        ranges = _parse_time_ranges(m_daily.group(1))
+        rest = m_daily.group(1).strip()
+        if "24 hours" in rest.lower():
+            return OpeningHoursSchedule(
+                is_unknown=False,
+                days={d: DaySchedule(is_24h=True) for d in ALL_DAYS},
+            )
+        ranges = _parse_time_ranges(rest)
         if ranges:
             return OpeningHoursSchedule(
                 is_unknown=False,

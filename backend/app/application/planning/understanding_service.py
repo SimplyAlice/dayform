@@ -135,6 +135,10 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         if requirements:
             provenance["experience_requirements"] = ProvenanceKind.EXPLICIT.value
 
+        requested_places = self._extract_requested_places(normalized)
+        if requested_places:
+            provenance["requested_places"] = ProvenanceKind.EXPLICIT.value
+
         # 10b. Activity categories
         activity_types = self._extract_activity_types(normalized, occasion, preferences, requirements)
         if activity_types:
@@ -183,6 +187,7 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
             activity_types=tuple(activity_types),
             semantic_descriptors=tuple(semantic_descriptors),
             experience_requirements=tuple(req.slug for req in requirements),
+            requested_places=requested_places,
             setting_preference=setting_pref,
             weather_context=weather_ctx,
             ambiguities=tuple(ambiguities),
@@ -468,9 +473,17 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
                 time_prov = ProvenanceKind.EXPLICIT
                 ambiguities.append(f"Requested end time: home/done by {end_time}.")
 
-        # 4. Period keywords
+        # 4. Period keywords (joined multi-periods checked before single periods)
         period: str | None = None
-        if re.search(r"\b(?:morning|breakfast)\b", lower):
+        if re.search(r"\bmorning\s+(?:and|into|through|to)\s+evening\b|\ball\s+day\b|\bwhole\s+day\b", lower):
+            period = "all_day"
+        elif re.search(r"\bmorning\s+(?:and|into|through|to)\s+afternoon\b", lower):
+            period = "morning_and_afternoon"
+        elif re.search(r"\bafternoon\s+(?:and|into|through|to)\s+evening\b", lower):
+            period = "afternoon_and_evening"
+        elif re.search(r"\bevening\s+(?:and|into|through|to)\s+night\b", lower):
+            period = "evening_and_night"
+        elif re.search(r"\b(?:morning|breakfast)\b", lower):
             period = "morning"
         elif re.search(r"\b(?:afternoon|lunchtime|lunch)\b", lower):
             period = "afternoon"
@@ -480,8 +493,6 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
             period = "night"
         elif re.search(r"\bafter work\b", lower):
             period = "after_work"
-        elif re.search(r"\ball day|whole day\b", lower):
-            period = "all_day"
 
         if start_time and end_time:
             time_window = f"{start_time}-{end_time}"
@@ -492,12 +503,21 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
             if period == "morning":
                 start_time = "09:00"
                 end_time = "12:30"
+            elif period == "morning_and_afternoon":
+                start_time = "09:00"
+                end_time = "17:30"
             elif period == "afternoon":
                 start_time = "12:30"
                 end_time = "17:30"
+            elif period == "afternoon_and_evening":
+                start_time = "12:30"
+                end_time = "22:00"
             elif period == "evening":
                 start_time = "18:00"
                 end_time = "22:00"
+            elif period == "evening_and_night":
+                start_time = "18:00"
+                end_time = "23:30"
             elif period == "night":
                 start_time = "20:00"
                 end_time = "23:30"
@@ -506,23 +526,25 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
                 end_time = "21:30"
             elif period == "all_day":
                 start_time = "09:00"
-                end_time = "20:00"
+                end_time = "21:00" if "evening" in lower else "20:00"
         elif period and start_time and not end_time:
             time_window = period
             if period == "morning":
                 end_time = "12:30"
-            elif period == "afternoon":
+            elif period in {"morning_and_afternoon", "afternoon"}:
                 end_time = "17:30"
-            elif period in {"evening", "night"}:
+            elif period in {"afternoon_and_evening", "evening", "evening_and_night", "night"}:
                 end_time = "22:00"
+            elif period == "all_day":
+                end_time = "20:00"
         elif period and not start_time and end_time:
             time_window = period
-            if period == "evening":
+            if period in {"evening", "evening_and_night"}:
                 start_time = "18:00"
-            elif period == "dinner":
-                start_time = "19:00"
-            elif period == "afternoon":
+            elif period in {"afternoon", "afternoon_and_evening"}:
                 start_time = "13:00"
+            elif period in {"morning", "morning_and_afternoon", "all_day"}:
+                start_time = "09:00"
         elif start_time and not time_window:
             time_window = f"from_{start_time}"
 
@@ -571,7 +593,16 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         # A phrase like "I'm starting from Observatory" must not be read as the
         # destination, so the origin clause is removed before area extraction.
         text = DeterministicUnderstandingEngine._strip_origin_clause(text)
-        lower = text.lower()
+        # Mask catalog venue proper names whose words overlap a street/suburb
+        # (e.g. "Kloof Street House" in Gardens or "The Bungalow Camps Bay" in
+        # Clifton) so naming the venue does not trigger an area mismatch.
+        text_for_loc = re.sub(
+            r"\bkloof\s+street\s+house\b|\b(?:the\s+)?bungalow\s+camps\s+bay\b",
+            " ",
+            text,
+            flags=re.IGNORECASE,
+        )
+        lower = text_for_loc.lower()
         extracted_descriptors: list[str] = []
 
         # A named region is checked before individual suburbs so that "in the
@@ -944,15 +975,16 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         # "food" and "eat" only count as wanting to eat when the user did not
         # pair them with a market, so browsing a market is not reported as a meal.
         market_requested = bool(re.search(r"\bmarkets?\b|\bfood market\b", lower))
+        craft_food_requested = any(
+            re.search(pattern, lower)
+            for pattern in REQUIREMENT_TRIGGERS["craft_food_market"]
+            if pattern not in (r"\bmarkets?\b", r"\bhandmade\b", r"\bfood\s+hall\b")
+        )
 
         for requirement in REQUIREMENT_TAXONOMY:
             # "Craft food market" already covers a plain market, so a generic
             # market is not reported as a second thing the user asked for.
-            if requirement.slug == "local_market" and re.search(
-                REQUIREMENT_TRIGGERS["craft_food_market"][0]
-                + r"|" + REQUIREMENT_TRIGGERS["craft_food_market"][3],
-                lower,
-            ):
+            if requirement.slug == "local_market" and craft_food_requested:
                 continue
             if requirement.slug == "meal" and market_requested and not re.search(
                 r"\blunch\b|\bdinner\b|\bbreakfast\b|\bbrunch\b|\bmeals?\b|\brestaurants?\b",
@@ -1042,6 +1074,58 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
             categories.append(InformationCategory.FOOD)
 
         return categories
+
+    NAMED_CATALOG_VENUES: tuple[tuple[str, str], ...] = (
+        (r"\bla\s+colombe(?:\s+fine\s+dining)?\b", "La Colombe Fine Dining"),
+        (r"\b(?:the\s+)?pot\s+luck\s+club\b", "The Pot Luck Club"),
+        (r"\btruth\s+coffee(?:\s+roasting)?\b", "Truth Coffee Roasting"),
+        (r"\bkloof\s+street\s+house\b", "Kloof Street House"),
+        (r"\bzeitz\s+mocaa\b", "Zeitz MOCAA"),
+        (r"\bbo[- ]?kaap\s+museum\b", "Bo-Kaap Museum & Heritage Quarter"),
+        (r"\bdistrict\s+six\s+museum\b", "District Six Museum"),
+        (r"\biziko(?:\s+south\s+african)?\s+(?:national\s+)?gallery\b", "Iziko South African National Gallery"),
+        (r"\bmaria(?:'s)?\s+greek\s+caf[eé]\b", "Maria's Greek Cafe"),
+        (r"\bv&a\s+waterfront\s+food\s+market\b", "V&A Waterfront Food Market"),
+        (r"\bgrand\s+pavilion(?:\s+camps\s+bay)?\b", "Grand Pavilion Camps Bay"),
+        (r"\b(?:the\s+)?labia\s+theatre\b", "The Labia Theatre"),
+        (r"\btwo\s+oceans\s+aquarium\b", "Two Oceans Aquarium"),
+        (r"\boranjezicht(?:\s+city\s+farm)?\s+market\b", "Oranjezicht City Farm Market"),
+        (r"\bground\s+art\s+caff[eé]\b", "Ground Art Caffe"),
+        (r"\bobz\s+books\b", "Obz Books"),
+        (r"\ba\s+touch\s+of\s+madness\b", "A Touch of Madness"),
+        (r"\bstarlings\s+local\s+caf[eé]\b|\bstarlings\b", "Starlings Local Cafe"),
+        (r"\bgoodman\s+gallery\b", "Goodman Gallery Cape Town"),
+        (r"\bstevenson\s+gallery\b", "Stevenson Gallery"),
+        (r"\bwoodstock\s+exchange\b", "Woodstock Exchange"),
+        (r"\brosetta\s+roastery\b", "Rosetta Roastery"),
+        (r"\bclarke(?:'s)?\s+bar(?:\s*&\s*dining\s+room)?\b", "Clarke's Bar & Dining Room"),
+        (r"\b(?:the\s+)?book\s+lounge\b", "The Book Lounge"),
+        (r"\bhonest\s+chocolate(?:\s+caf[eé])?\b", "Honest Chocolate Cafe"),
+        (r"\b(?:the\s+)?gin\s+bar\b", "The Gin Bar"),
+        (r"\bblack\s+sheep(?:\s+restaurant)?\b", "Black Sheep Restaurant"),
+        (r"\barderne\s+gardens\b", "Arderne Gardens"),
+        (r"\bnewlands\s+forest\b", "Newlands Forest"),
+        (r"\bmontebello(?:\s+design\s+centre)?\b", "Montebello Design Centre"),
+        (r"\bchart\s+farm\b", "Chart Farm"),
+        (r"\b(?:the\s+)?bungalow(?:\s+camps\s+bay)?\b", "The Bungalow Camps Bay"),
+        (r"\bcamps\s+bay\s+tidal\s+pool\b", "Camps Bay Tidal Pool"),
+        (r"\btiger(?:'s)?\s+milk\b", "Tiger's Milk Camps Bay"),
+        (r"\bgreen\s+point\s+urban\s+park\b", "Green Point Urban Park"),
+        (r"\bkirstenbosch\s+national\s+botanical\s+garden\b", "Kirstenbosch National Botanical Garden"),
+        (r"\btable\s+mountain\s+(?:aerial\s+)?cableway\b", "Table Mountain Aerial Cableway"),
+        (r"\bsea\s+point\s+promenade\b", "Sea Point Promenade"),
+        (r"\bcompany(?:'s)?\s+garden\b", "Company's Garden"),
+        (r"\blion(?:'s)?\s+head\s+trail\b", "Lion's Head Trail"),
+    )
+
+    @staticmethod
+    def _extract_requested_places(text: str) -> tuple[str, ...]:
+        lower = text.lower()
+        found: list[str] = []
+        for pattern, canonical in DeterministicUnderstandingEngine.NAMED_CATALOG_VENUES:
+            if re.search(pattern, lower) and canonical not in found:
+                found.append(canonical)
+        return tuple(found)
 
     @staticmethod
     def _extract_goal(text: str, occasion: str | None, rel: str | None) -> str:

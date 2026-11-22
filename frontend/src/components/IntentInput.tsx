@@ -1,4 +1,6 @@
 import React, { useState, useRef, useImperativeHandle, forwardRef } from 'react';
+import type { CreatePlanFromIntentOptions } from '../api/planning';
+import { getCapeTownCalendarDate } from '../utils/itineraryBuilder';
 import {
   IconArrowRight,
   IconArrowDown,
@@ -14,7 +16,13 @@ export interface IntentInputHandle {
 }
 
 interface IntentInputProps {
-  onSubmit: (intent: string, origin?: string, startTime?: string, transportPreference?: string) => void;
+  onSubmit: (
+    intent: string,
+    origin?: string,
+    startTime?: string,
+    transportPreference?: string,
+    options?: CreatePlanFromIntentOptions
+  ) => void;
   isLoading: boolean;
   defaultValue?: string;
 }
@@ -83,10 +91,12 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
     const [originDraft, setOriginDraft] = useState('');
     const [transportChoice, setTransportChoice] = useState<string>('');
     const [dateChoice, setDateChoice] = useState<'today' | 'tomorrow' | 'custom'>('today');
-    const [customDate, setCustomDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [dateTouched, setDateTouched] = useState(false);
+    const [customDate, setCustomDate] = useState(() => getCapeTownCalendarDate());
     const [timeChoice, setTimeChoice] = useState<'morning' | 'afternoon' | 'evening' | 'custom'>(() =>
       inferTimeChoiceFromIntent(defaultValue)
     );
+    const [timeTouched, setTimeTouched] = useState(false);
     const [customTime, setCustomTime] = useState('10:00');
     const [isLocating, setIsLocating] = useState(false);
     const [locationError, setLocationError] = useState<string | null>(null);
@@ -107,6 +117,8 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
       setIntent: (text: string) => {
         setIntent(text);
         setTimeChoice(inferTimeChoiceFromIntent(text));
+        setDateTouched(false);
+        setTimeTouched(false);
         setStep('intent');
         if (textareaRef.current) {
           textareaRef.current.focus();
@@ -118,20 +130,22 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
         setOriginDraft('');
         setTransportChoice('');
         setDateChoice('today');
+        setCustomDate(getCapeTownCalendarDate());
         setTimeChoice('morning');
+        setDateTouched(false);
+        setTimeTouched(false);
         setLocationError(null);
       },
     }));
 
     const computeIsoStartTime = (): string => {
-      const baseDate = new Date();
+      let targetDateStr = getCapeTownCalendarDate();
       if (dateChoice === 'tomorrow') {
-        baseDate.setDate(baseDate.getDate() + 1);
+        const [y, m, d] = targetDateStr.split('-').map(Number);
+        const tomorrowUtc = new Date(Date.UTC(y, m - 1, d + 1));
+        targetDateStr = tomorrowUtc.toISOString().slice(0, 10);
       } else if (dateChoice === 'custom' && customDate) {
-        const parts = customDate.split('-');
-        if (parts.length === 3) {
-          baseDate.setFullYear(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        }
+        targetDateStr = customDate;
       }
 
       let hour = 10;
@@ -148,12 +162,9 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
         }
       }
 
-      const yyyy = String(baseDate.getFullYear());
-      const mm = String(baseDate.getMonth() + 1).padStart(2, '0');
-      const dd = String(baseDate.getDate()).padStart(2, '0');
       const hh = String(hour).padStart(2, '0');
       const min = String(minute).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+      return `${targetDateStr}T${hh}:${min}:00+02:00`;
     };
 
     const handleSubmit = (e?: React.FormEvent) => {
@@ -161,7 +172,9 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
       const trimmed = intent.trim();
       if (!trimmed || isLoading) return;
 
-      setTimeChoice(inferTimeChoiceFromIntent(trimmed));
+      if (!timeTouched) {
+        setTimeChoice(inferTimeChoiceFromIntent(trimmed));
+      }
       setLocationError(null);
       setStep('decision');
       setTimeout(() => locationInputRef.current?.focus(), 100);
@@ -171,8 +184,17 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
       const trimmedIntent = intent.trim();
       if (!trimmedIntent || isLoading) return;
       const finalOrigin = originDraft.trim() ? originDraft.trim() : undefined;
-      const isoTime = computeIsoStartTime();
-      onSubmit(trimmedIntent, finalOrigin, isoTime, transportChoice || undefined);
+      const hasExplicitWhenOverride = dateTouched || timeTouched;
+      const isoTime = hasExplicitWhenOverride ? computeIsoStartTime() : undefined;
+      onSubmit(
+        trimmedIntent,
+        finalOrigin,
+        isoTime,
+        transportChoice || undefined,
+        hasExplicitWhenOverride
+          ? { overrideDate: dateTouched, overrideTime: timeTouched }
+          : undefined
+      );
     };
 
     const handleDetectLocation = () => {
@@ -209,7 +231,11 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
 
     const handleSelectPrompt = (promptText: string) => {
       setIntent(promptText);
+      setDateChoice('today');
+      setCustomDate(getCapeTownCalendarDate());
       setTimeChoice(inferTimeChoiceFromIntent(promptText));
+      setDateTouched(false);
+      setTimeTouched(false);
       setLocationError(null);
       setStep('decision');
       setTimeout(() => locationInputRef.current?.focus(), 100);
@@ -254,7 +280,11 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                     className="hero-command-textarea"
                     rows={3}
                     value={intent}
-                    onChange={(e) => setIntent(e.target.value)}
+                    onChange={(e) => {
+                      setIntent(e.target.value);
+                      setDateTouched(false);
+                      setTimeTouched(false);
+                    }}
                     onFocus={() => setIsFocused(true)}
                     onBlur={() => setIsFocused(false)}
                     onKeyDown={handleKeyDown}
@@ -416,21 +446,30 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                       <button
                         type="button"
                         className={`transport-preference-chip${dateChoice === 'today' ? ' is-active' : ''}`}
-                        onClick={() => setDateChoice('today')}
+                        onClick={() => {
+                          setDateChoice('today');
+                          setDateTouched(true);
+                        }}
                       >
                         Today
                       </button>
                       <button
                         type="button"
                         className={`transport-preference-chip${dateChoice === 'tomorrow' ? ' is-active' : ''}`}
-                        onClick={() => setDateChoice('tomorrow')}
+                        onClick={() => {
+                          setDateChoice('tomorrow');
+                          setDateTouched(true);
+                        }}
                       >
                         Tomorrow
                       </button>
                       <button
                         type="button"
                         className={`transport-preference-chip${dateChoice === 'custom' ? ' is-active' : ''}`}
-                        onClick={() => setDateChoice('custom')}
+                        onClick={() => {
+                          setDateChoice('custom');
+                          setDateTouched(true);
+                        }}
                       >
                         Pick a date
                       </button>
@@ -439,8 +478,11 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                           type="date"
                           className="native-datetime-input"
                           value={customDate}
-                          min={new Date().toISOString().split('T')[0]}
-                          onChange={(e) => setCustomDate(e.target.value)}
+                          min={getCapeTownCalendarDate()}
+                          onChange={(e) => {
+                            setCustomDate(e.target.value);
+                            setDateTouched(true);
+                          }}
                           aria-label="Pick custom date"
                         />
                       )}
@@ -451,28 +493,40 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                       <button
                         type="button"
                         className={`transport-preference-chip${timeChoice === 'morning' ? ' is-active' : ''}`}
-                        onClick={() => setTimeChoice('morning')}
+                        onClick={() => {
+                          setTimeChoice('morning');
+                          setTimeTouched(true);
+                        }}
                       >
                         Morning
                       </button>
                       <button
                         type="button"
                         className={`transport-preference-chip${timeChoice === 'afternoon' ? ' is-active' : ''}`}
-                        onClick={() => setTimeChoice('afternoon')}
+                        onClick={() => {
+                          setTimeChoice('afternoon');
+                          setTimeTouched(true);
+                        }}
                       >
                         Afternoon
                       </button>
                       <button
                         type="button"
                         className={`transport-preference-chip${timeChoice === 'evening' ? ' is-active' : ''}`}
-                        onClick={() => setTimeChoice('evening')}
+                        onClick={() => {
+                          setTimeChoice('evening');
+                          setTimeTouched(true);
+                        }}
                       >
                         Evening
                       </button>
                       <button
                         type="button"
                         className={`transport-preference-chip${timeChoice === 'custom' ? ' is-active' : ''}`}
-                        onClick={() => setTimeChoice('custom')}
+                        onClick={() => {
+                          setTimeChoice('custom');
+                          setTimeTouched(true);
+                        }}
                       >
                         Pick a time
                       </button>
@@ -481,7 +535,10 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                           type="time"
                           className="native-datetime-input"
                           value={customTime}
-                          onChange={(e) => setCustomTime(e.target.value)}
+                          onChange={(e) => {
+                            setCustomTime(e.target.value);
+                            setTimeTouched(true);
+                          }}
                           aria-label="Pick custom time"
                         />
                       )}

@@ -148,6 +148,80 @@ export function formatCurrency(amount: number | string | null | undefined): stri
   return `R${num.toFixed(0)}`;
 }
 
+export const CAPE_TOWN_TIME_ZONE = 'Africa/Johannesburg';
+
+/**
+ * Returns the YYYY-MM-DD calendar date in Cape Town (Africa/Johannesburg).
+ */
+export function getCapeTownCalendarDate(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: CAPE_TOWN_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Formats an ISO instant (or HH:MM string) into a 24h HH:MM Cape Town clock string.
+ */
+export function formatCapeTownClock(iso?: string | null): string | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (/^\d{1,2}:\d{2}$/.test(trimmed)) {
+    const [h, m] = trimmed.split(':');
+    return `${h.padStart(2, '0')}:${m}`;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: CAPE_TOWN_TIME_ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(parsed);
+  const hour = parts.find((p) => p.type === 'hour')?.value;
+  const minute = parts.find((p) => p.type === 'minute')?.value;
+  if (!hour || !minute) return null;
+  const normalizedHour = hour === '24' ? '00' : hour;
+  return `${normalizedHour}:${minute}`;
+}
+
+/**
+ * Combines a Cape Town calendar date (from Date or ISO string) and HH:MM wall-clock
+ * into an explicit SAST (+02:00) ISO-8601 timestamp safe across any browser timezone.
+ */
+export function toCapeTownIsoTimestamp(
+  baseDateOrIso: Date | string | null | undefined,
+  hhmm?: string
+): string | null {
+  if (!hhmm) return null;
+  const [hStr, mStr] = hhmm.split(':');
+  const h = parseInt(hStr, 10);
+  const m = parseInt(mStr, 10);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+
+  let calendarDate: string;
+  if (typeof baseDateOrIso === 'string' && /^\d{4}-\d{2}-\d{2}/.test(baseDateOrIso.trim())) {
+    const trimmed = baseDateOrIso.trim();
+    const hasExplicitTz = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+    if (hasExplicitTz) {
+      const parsed = new Date(trimmed);
+      calendarDate = Number.isNaN(parsed.getTime())
+        ? trimmed.slice(0, 10)
+        : getCapeTownCalendarDate(parsed);
+    } else {
+      calendarDate = trimmed.slice(0, 10);
+    }
+  } else if (baseDateOrIso instanceof Date && !Number.isNaN(baseDateOrIso.getTime())) {
+    calendarDate = getCapeTownCalendarDate(baseDateOrIso);
+  } else {
+    calendarDate = getCapeTownCalendarDate(new Date());
+  }
+
+  return `${calendarDate}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+02:00`;
+}
+
 /**
  * Time calculation and slotting helpers.
  */
@@ -165,18 +239,27 @@ export function formatMinutesToTime(totalMins: number): string {
 
 export function getBaseStartTimeMinutes(understanding?: UnderstandingRead | null): { minutes: number; isApproximate: boolean } {
   if (understanding?.start_time) {
+    const clock = formatCapeTownClock(understanding.start_time) ?? understanding.start_time;
     return {
-      minutes: parseTimeToMinutes(understanding.start_time),
+      minutes: parseTimeToMinutes(clock),
       isApproximate: understanding.time_confidence === 'approximate',
     };
   }
   if (understanding?.time_window) {
     const win = understanding.time_window.toLowerCase();
-    if (win === 'morning') return { minutes: 9 * 60 + 30, isApproximate: true };
+    if (win === 'morning' || win === 'morning_and_afternoon' || win === 'all_day' || win === 'full_day') {
+      return { minutes: 9 * 60 + 30, isApproximate: true };
+    }
     if (win === 'lunch' || win === 'noon') return { minutes: 12 * 60, isApproximate: true };
     if (win === 'afternoon') return { minutes: 13 * 60 + 30, isApproximate: true };
-    if (win === 'evening') return { minutes: 18 * 60, isApproximate: true };
+    if (win === 'afternoon_and_evening') return { minutes: 14 * 60, isApproximate: true };
+    if (win === 'after_work') return { minutes: 17 * 60 + 30, isApproximate: true };
+    if (win === 'evening' || win === 'evening_and_night') return { minutes: 18 * 60, isApproximate: true };
     if (win === 'night') return { minutes: 20 * 60, isApproximate: true };
+    if (win.startsWith('until_')) {
+      const deadlineMins = parseTimeToMinutes(win.slice(6));
+      return { minutes: deadlineMins > 0 && deadlineMins <= 12 * 60 ? 9 * 60 : 10 * 60, isApproximate: true };
+    }
   }
   return { minutes: 11 * 60, isApproximate: true };
 }
@@ -229,22 +312,224 @@ export function travelMinutesForItems(
   });
 }
 
-export function parseOpeningMinutes(hoursStr?: string | null): number | null {
-  if (!hoursStr) return null;
-  const m = /(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/.exec(hoursStr);
-  if (m) {
-    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+const WEEKDAY_SHORT: readonly string[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+function resolveWeekdayIndex(daySpec?: string | null): number | null {
+  if (!daySpec) return null;
+  const clean = daySpec.trim().toLowerCase();
+  if (!clean) return null;
+
+  const dayAliases: Array<[RegExp, number]> = [
+    [/^(?:sun|sunday)\b/, 0],
+    [/^(?:mon|monday)\b/, 1],
+    [/^(?:tue|tues|tuesday)\b/, 2],
+    [/^(?:wed|wednesday)\b/, 3],
+    [/^(?:thu|thur|thurs|thursday)\b/, 4],
+    [/^(?:fri|friday)\b/, 5],
+    [/^(?:sat|saturday)\b/, 6],
+  ];
+  for (const [pattern, idx] of dayAliases) {
+    if (pattern.test(clean)) return idx;
+  }
+
+  let targetInstant: Date | null = null;
+  if (clean === 'today') {
+    targetInstant = new Date();
+  } else if (clean === 'tomorrow') {
+    targetInstant = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    targetInstant = new Date(`${clean}T12:00:00+02:00`);
+  } else if (/^\d{4}-\d{2}-\d{2}t/i.test(clean)) {
+    const parsed = new Date(daySpec.trim());
+    if (!Number.isNaN(parsed.getTime())) targetInstant = parsed;
+  }
+
+  if (targetInstant && !Number.isNaN(targetInstant.getTime())) {
+    const short = new Intl.DateTimeFormat('en-US', {
+      timeZone: CAPE_TOWN_TIME_ZONE,
+      weekday: 'short',
+    })
+      .format(targetInstant)
+      .toLowerCase()
+      .slice(0, 3);
+    const idx = WEEKDAY_SHORT.indexOf(short);
+    return idx >= 0 ? idx : null;
   }
   return null;
 }
 
-export function parseClosingMinutes(hoursStr?: string | null): number | null {
-  if (!hoursStr) return null;
-  const m = /(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/.exec(hoursStr);
-  if (m) {
-    return parseInt(m[3], 10) * 60 + parseInt(m[4], 10);
+export function resolveUnderstandingDaySpec(understanding?: UnderstandingRead | null): string | null {
+  if (understanding?.date_spec) return understanding.date_spec;
+  if (understanding?.start_time && understanding.start_time.includes('T')) {
+    return understanding.start_time;
   }
   return null;
+}
+
+function segmentCoversWeekday(segment: string, dayIndex: number): { hasDaySpec: boolean; matches: boolean } {
+  const lower = segment.toLowerCase();
+  if (/\b(?:daily|every\s*day|24\s*\/\s*7)\b/.test(lower)) {
+    return { hasDaySpec: true, matches: true };
+  }
+
+  const tokenToIdx = (tok: string): number => WEEKDAY_SHORT.indexOf(tok.slice(0, 3).toLowerCase());
+
+  let hasDaySpec = false;
+  let matches = false;
+
+  const rangeRe =
+    /\b(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\s*[-–]\s*(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/gi;
+  const withoutRanges = lower.replace(rangeRe, (_, s: string, e: string) => {
+    hasDaySpec = true;
+    const startIdx = tokenToIdx(s);
+    const endIdx = tokenToIdx(e);
+    if (startIdx >= 0 && endIdx >= 0) {
+      if (startIdx <= endIdx) {
+        if (dayIndex >= startIdx && dayIndex <= endIdx) matches = true;
+      } else if (dayIndex >= startIdx || dayIndex <= endIdx) {
+        matches = true;
+      }
+    }
+    return ' ';
+  });
+
+  const singleRe =
+    /\b(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = singleRe.exec(withoutRanges)) !== null) {
+    hasDaySpec = true;
+    if (tokenToIdx(sm[1]) === dayIndex) {
+      matches = true;
+    }
+  }
+
+  return { hasDaySpec, matches };
+}
+
+export function parseOpeningRanges(hoursStr?: string | null): Array<{ open: number; close: number }> {
+  if (!hoursStr) return [];
+  const ranges: Array<{ open: number; close: number }> = [];
+  const re = /(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(hoursStr)) !== null) {
+    const open = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    const closeRaw = parseInt(m[3], 10) * 60 + parseInt(m[4], 10);
+    const close = closeRaw <= open && closeRaw <= 6 * 60 ? closeRaw + 24 * 60 : closeRaw;
+    ranges.push({ open, close });
+  }
+  return ranges;
+}
+
+export function parseOpeningRangesForDay(
+  hoursStr?: string | null,
+  daySpec?: string | null
+): Array<{ open: number; close: number }> | null {
+  if (!hoursStr || !hoursStr.trim()) return [];
+  const dayIndex = resolveWeekdayIndex(daySpec);
+  if (dayIndex === null) {
+    if (/\b24\s*(?:hours?|\/\s*7)\b/i.test(hoursStr)) {
+      return [{ open: 0, close: 24 * 60 }];
+    }
+    return parseOpeningRanges(hoursStr);
+  }
+
+  const segments = hoursStr.split(
+    /,(?=\s*(?:closed\b|daily\b|every\s*day\b|24\s*\/\s*7|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b)/i
+  );
+
+  let anyDaySpec = false;
+  let matchedClosed = false;
+  const collected: Array<{ open: number; close: number }> = [];
+
+  for (const seg of segments) {
+    const info = segmentCoversWeekday(seg, dayIndex);
+    if (info.hasDaySpec) anyDaySpec = true;
+    if (!info.hasDaySpec || info.matches) {
+      if (/\b24\s*(?:hours?|\/\s*7)\b/i.test(seg)) {
+        collected.push({ open: 0, close: 24 * 60 });
+      } else {
+        const segRanges = parseOpeningRanges(seg);
+        if (segRanges.length > 0) {
+          collected.push(...segRanges);
+        } else if (info.hasDaySpec && info.matches && /\bclosed\b/i.test(seg)) {
+          matchedClosed = true;
+        }
+      }
+    }
+  }
+
+  if (!anyDaySpec) {
+    if (/\b24\s*(?:hours?|\/\s*7)\b/i.test(hoursStr)) {
+      return [{ open: 0, close: 24 * 60 }];
+    }
+    return parseOpeningRanges(hoursStr);
+  }
+  if (matchedClosed || collected.length === 0) {
+    return null;
+  }
+  return collected;
+}
+
+export function openingFitSlack(
+  hoursStr: string | null | undefined,
+  arrivalMinutes: number,
+  durationMinutes: number,
+  maxWaitMinutes: number = 45,
+  daySpec?: string | null
+): number | null {
+  if (!hoursStr || !hoursStr.trim()) return null;
+  const ranges = parseOpeningRangesForDay(hoursStr, daySpec);
+  if (ranges === null) return -1;
+  if (ranges.length === 0) {
+    return /\bclosed\b/i.test(hoursStr) ? -1 : null;
+  }
+
+  for (const r of ranges) {
+    const effectiveStart = Math.max(arrivalMinutes, r.open);
+    if (effectiveStart - arrivalMinutes <= maxWaitMinutes && effectiveStart + durationMinutes <= r.close) {
+      return r.close - (effectiveStart + durationMinutes);
+    }
+  }
+  return -1;
+}
+
+export function canFitOpeningRange(
+  hoursStr: string | null | undefined,
+  arrivalMinutes: number,
+  durationMinutes: number,
+  maxWaitMinutes: number = 45,
+  daySpec?: string | null
+): boolean {
+  const slack = openingFitSlack(hoursStr, arrivalMinutes, durationMinutes, maxWaitMinutes, daySpec);
+  return slack === null || slack >= 0;
+}
+
+export function parseOpeningMinutes(
+  hoursStr?: string | null,
+  aroundMinutes?: number,
+  daySpec?: string | null
+): number | null {
+  const ranges = parseOpeningRangesForDay(hoursStr, daySpec);
+  if (!ranges || ranges.length === 0) return null;
+  if (aroundMinutes !== undefined) {
+    const matching = ranges.find((r) => aroundMinutes < r.close);
+    if (matching) return matching.open;
+  }
+  return ranges[0].open;
+}
+
+export function parseClosingMinutes(
+  hoursStr?: string | null,
+  aroundMinutes?: number,
+  daySpec?: string | null
+): number | null {
+  const ranges = parseOpeningRangesForDay(hoursStr, daySpec);
+  if (!ranges || ranges.length === 0) return null;
+  if (aroundMinutes !== undefined) {
+    const matching = ranges.find((r) => aroundMinutes < r.close);
+    if (matching) return matching.close;
+  }
+  return ranges[ranges.length - 1].close;
 }
 
 export function assignTimeSlots(
@@ -254,11 +539,12 @@ export function assignTimeSlots(
 ): ProposedItineraryItem[] {
   if (items.length === 0) return [];
   const base = getBaseStartTimeMinutes(understanding);
+  const daySpec = resolveUnderstandingDaySpec(understanding);
   let currentCursor = base.minutes;
 
   // If Stop 1 opens after the base start time, adjust start to when it actually opens
   if (items[0]?.candidate.opening_hours) {
-    const openMins = parseOpeningMinutes(items[0].candidate.opening_hours);
+    const openMins = parseOpeningMinutes(items[0].candidate.opening_hours, currentCursor, daySpec);
     if (openMins !== null && currentCursor < openMins) {
       currentCursor = openMins;
     }
@@ -267,7 +553,7 @@ export function assignTimeSlots(
   return items.map((item, idx) => {
     // If subsequent stop opens later than arrival, push cursor to its opening time
     if (idx > 0 && item.candidate.opening_hours) {
-      const openMins = parseOpeningMinutes(item.candidate.opening_hours);
+      const openMins = parseOpeningMinutes(item.candidate.opening_hours, currentCursor, daySpec);
       if (openMins !== null && currentCursor < openMins) {
         currentCursor = openMins;
       }
@@ -546,14 +832,33 @@ export function candidateMatchesRequirement(
   candidate: DecisionCandidateRead,
   reqSlug: string
 ): boolean {
-  if (candidate.reasons) {
-    const hasReason = candidate.reasons.some(
+  const hasExplicitReason = Boolean(
+    candidate.reasons?.some(
       (r) =>
         r.type === 'requirement' &&
         r.outcome === 'supported' &&
-        r.message?.toLowerCase().includes(reqSlug.replace('_', ' '))
-    );
-    if (hasReason) return true;
+        r.message?.toLowerCase().includes(reqSlug.replace(/_/g, ' '))
+    )
+  );
+  if (hasExplicitReason) return true;
+
+  // Category hygiene matching backend requirements.py: avoid false keyword hits across unrelated categories.
+  const nameLower = candidate.name.toLowerCase();
+  if (reqSlug === 'meal' && candidate.category && candidate.category !== 'food') {
+    const isNonFoodPlaceName = /\b(museum|gallery|garden|park|trail|mountain|tour|theatre|theater|library|cinema|market)\b/.test(nameLower);
+    const hasExplicitDiningName = /\b(restaurant|bistro|eatery|pizzeria|kitchen|steakhouse|brasserie|trattoria|taverna|roastery)\b/.test(nameLower);
+    if (isNonFoodPlaceName || !hasExplicitDiningName) {
+      return false;
+    }
+  }
+  if (
+    (reqSlug === 'local_culture' ||
+      reqSlug === 'historic_streets' ||
+      reqSlug === 'museum' ||
+      reqSlug === 'art') &&
+    candidate.category === 'food'
+  ) {
+    return false;
   }
 
   const keywords = REQUIREMENT_KEYWORDS[reqSlug];
@@ -656,41 +961,93 @@ export function isDinnerOrEvening(candidate: DecisionCandidateRead): boolean {
   );
 }
 
+function stopPhaseRank(
+  candidate: DecisionCandidateRead,
+  isEveningPlan: boolean,
+  isLunchIntent: boolean = false
+): number {
+  if (isMorningCoffeeOrBreakfast(candidate) && !isDinnerOrEvening(candidate)) {
+    return isEveningPlan ? 2 : 0;
+  }
+  if (isLunchIntent && !isEveningPlan && isDiningCandidate(candidate)) {
+    return 0.5;
+  }
+  if (!isDiningCandidate(candidate)) {
+    return 1;
+  }
+  if (!isDinnerOrEvening(candidate)) {
+    return 2;
+  }
+  return 3;
+}
+
+function estimateCandidateDuration(c: DecisionCandidateRead): number {
+  return c.duration_minutes || (c.option_type === 'place' ? 90 : 60);
+}
+
 export function orderStopsSensibly(
   stops: DecisionCandidateRead[],
-  _understanding?: UnderstandingRead | null
+  understanding?: UnderstandingRead | null,
+  intentText: string = ''
 ): DecisionCandidateRead[] {
   if (stops.length < 2) return stops;
-  const [a, b] = stops;
+  const baseMinutes = getBaseStartTimeMinutes(understanding).minutes;
+  const daySpec = resolveUnderstandingDaySpec(understanding);
+  const isEveningPlan = baseMinutes >= 17 * 60;
+  const isLunchIntent =
+    /\blunch\b/i.test(intentText || understanding?.goal || '') ||
+    understanding?.time_window?.toLowerCase() === 'lunch';
 
-  // Rule 1: Closing hours pressure (earlier-closing venue must be visited before it closes)
-  const aClose = parseClosingMinutes(a.opening_hours);
-  const bClose = parseClosingMinutes(b.opening_hours);
-  if (aClose !== null && bClose !== null && Math.abs(aClose - bClose) >= 120) {
-    if (aClose < bClose) return [a, b];
-    return [b, a];
+  if (stops.length === 2) {
+    const [a, b] = stops;
+
+    // Rule 1: Closing hours pressure (only when the earlier-closing venue is open
+    // near arrival and its closing time would actually be threatened if placed second).
+    const aClose = parseClosingMinutes(a.opening_hours, baseMinutes, daySpec);
+    const bClose = parseClosingMinutes(b.opening_hours, baseMinutes, daySpec);
+    if (aClose !== null && bClose !== null && Math.abs(aClose - bClose) >= 120) {
+      const earlier = aClose < bClose ? a : b;
+      const later = aClose < bClose ? b : a;
+      const earlierClose = Math.min(aClose, bClose);
+      const earlierOpen = parseOpeningMinutes(earlier.opening_hours, baseMinutes, daySpec);
+      const openNearStart = earlierOpen === null || earlierOpen <= baseMinutes + 15;
+      const threatenedIfSecond =
+        earlierClose <=
+        baseMinutes + estimateCandidateDuration(later) + 15 + estimateCandidateDuration(earlier) + 30;
+      if (openNearStart && threatenedIfSecond) {
+        return [earlier, later];
+      }
+    }
+
+    const aRank = stopPhaseRank(a, isEveningPlan, isLunchIntent);
+    const bRank = stopPhaseRank(b, isEveningPlan, isLunchIntent);
+    if (aRank < bRank) return [a, b];
+    if (bRank < aRank) return [b, a];
+    return [a, b];
   }
 
-  // Rule 2: Morning coffee / breakfast comes first
-  const aCoffee = isMorningCoffeeOrBreakfast(a);
-  const bCoffee = isMorningCoffeeOrBreakfast(b);
-  const aDinner = isDinnerOrEvening(a);
-  const bDinner = isDinnerOrEvening(b);
-
-  if (aCoffee && !bCoffee) return [a, b];
-  if (bCoffee && !aCoffee) return [b, a];
-
-  // Rule 3: Daytime activity precedes dinner/evening
-  if (aDinner && !bDinner) return [b, a];
-  if (bDinner && !aDinner) return [a, b];
-
-  // Rule 4: Culture / Nature activity before general dining meal
-  const aIsDining = isDiningCandidate(a);
-  const bIsDining = isDiningCandidate(b);
-  if (!aIsDining && bIsDining) return [a, b];
-  if (aIsDining && !bIsDining) return [b, a];
-
-  return [a, b];
+  // For 3+ stops, prioritize early-closing venues (<= 18:00) open near arrival, then logical day flow.
+  return stops
+    .map((stop, idx) => {
+      const close = parseClosingMinutes(stop.opening_hours, baseMinutes, daySpec);
+      const open = parseOpeningMinutes(stop.opening_hours, baseMinutes, daySpec);
+      const openNearStart = open === null || open <= baseMinutes + 30;
+      const urgentClose = close !== null && close <= 18 * 60 && openNearStart ? close : 9999;
+      return {
+        stop,
+        idx,
+        urgentClose,
+        phase: stopPhaseRank(stop, isEveningPlan, isLunchIntent),
+        close: close ?? 9999,
+      };
+    })
+    .sort((x, y) => {
+      if (x.urgentClose !== y.urgentClose) return x.urgentClose - y.urgentClose;
+      if (x.phase !== y.phase) return x.phase - y.phase;
+      if (x.close !== y.close) return x.close - y.close;
+      return x.idx - y.idx;
+    })
+    .map((entry) => entry.stop);
 }
 
 /**
@@ -730,7 +1087,7 @@ export function buildProposedItinerary(
       eligible = eligible.filter((c) => {
         const cost = parseCandidateCost(c.cost);
         const nameLower = c.name.toLowerCase();
-        return cost !== null && cost < 400 && !nameLower.includes('fine dining') && !nameLower.includes('luxury');
+        return (cost === null || cost < 400) && !nameLower.includes('fine dining') && !nameLower.includes('luxury');
       });
     }
   }
@@ -760,68 +1117,238 @@ export function buildProposedItinerary(
   const canAfford = (c: DecisionCandidateRead, extraCost: number = 0): boolean => {
     if (budgetMax === null) return true;
     const cost = parseCandidateCost(c.cost);
-    return cost !== null && extraCost + cost <= budgetMax;
+    if (cost === null) return true;
+    return extraCost + cost <= budgetMax;
   };
+
+  const lowerIntent = intentText.toLowerCase();
+  const timeWinLower = (understanding?.time_window || '').toLowerCase();
+  const wantsMorningCoffee = /\b(coffee|espresso|caf[eé]|breakfast|brunch)\b/.test(lowerIntent);
+  const isEveningMealContext =
+    !wantsMorningCoffee &&
+    (timeWinLower.startsWith('evening') ||
+      timeWinLower.startsWith('night') ||
+      timeWinLower === 'after_work' ||
+      /\b(dinner|date night|evening|supper)\b/.test(lowerIntent));
+
+  const mealContextAdjustment = (c: DecisionCandidateRead): number => {
+    if (!isEveningMealContext) return 0;
+    if (isMorningCoffeeOrBreakfast(c) && !isDinnerOrEvening(c)) return -45;
+    if (
+      isDinnerOrEvening(c) ||
+      (c.category === 'food' &&
+        /\b(dinner|restaurant|bistro|tasting|wine|grille|seafood|taverna|brasserie|eatery|tapas)\b/i.test(
+          `${c.name} ${c.description || ''}`
+        ))
+    ) {
+      return 15;
+    }
+    return 0;
+  };
+
+  const priceConfidencePenalty = (c: DecisionCandidateRead): number => {
+    if (budgetMax === null) return 0;
+    return parseCandidateCost(c.cost) === null ? -15 : 0;
+  };
+
+  const baseStartMinutes = getBaseStartTimeMinutes(understanding).minutes;
+  const daySpec = resolveUnderstandingDaySpec(understanding);
+  const DEFAULT_TRAVEL_ESTIMATE = 15;
+
+  const singleStopHoursAdjustment = (c: DecisionCandidateRead, arrival: number): number => {
+    const dur = estimateCandidateDuration(c);
+    const slack = openingFitSlack(c.opening_hours, arrival, dur, 45, daySpec);
+    if (slack === null) return 0;
+    if (slack < 0) return -55;
+    return slack >= 15 ? 5 : 0;
+  };
+
+  const sequenceHoursAdjustment = (seq: DecisionCandidateRead[]): number => {
+    const ordered = orderStopsSensibly(seq, understanding, intentText);
+    let cursor = baseStartMinutes;
+    let delta = 0;
+    for (let i = 0; i < ordered.length; i += 1) {
+      const stop = ordered[i];
+      const dur = estimateCandidateDuration(stop);
+      const slack = openingFitSlack(stop.opening_hours, cursor, dur, 45, daySpec);
+      if (slack !== null) {
+        if (slack < 0) {
+          delta -= 55;
+        } else if (slack >= 15) {
+          delta += 5;
+        }
+      }
+      const openMins = parseOpeningMinutes(stop.opening_hours, cursor, daySpec);
+      if (openMins !== null && cursor < openMins && openMins - cursor <= 45) {
+        cursor = openMins;
+      }
+      cursor += dur + DEFAULT_TRAVEL_ESTIMATE;
+    }
+    return delta;
+  };
+
+  const pickBestScoring = (list: DecisionCandidateRead[]): DecisionCandidateRead | null => {
+    let best: DecisionCandidateRead | null = null;
+    let bestScore = -Infinity;
+    for (const c of list) {
+      const s =
+        c.score +
+        mealContextAdjustment(c) +
+        priceConfidencePenalty(c) +
+        singleStopHoursAdjustment(c, baseStartMinutes);
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+    return best;
+  };
+
+  const pairGeoBonus = (a: DecisionCandidateRead, b: DecisionCandidateRead): number => {
+    const dist = calculateHaversineDistance(a.latitude, a.longitude, b.latitude, b.longitude);
+    if (dist !== null) {
+      if (dist <= 1.5) return 60;
+      if (dist <= 4.0) return 30;
+      if (dist > 10.0) return -40;
+      return 0;
+    }
+    if (a.location && b.location && a.location.toLowerCase() === b.location.toLowerCase()) {
+      return 25;
+    }
+    return 0;
+  };
+
+  const allowsFoodForRequirement = (req: string): boolean =>
+    req === 'meal' || req === 'craft_food_market' || req === 'local_market';
 
   const experienceReqs = understanding?.experience_requirements || [];
 
-  // COMPOSITION STRATEGY 1: Multiple explicit experience requirements (e.g. coffee + bookshop, or lunch + art)
+  // COMPOSITION STRATEGY 1: Multiple explicit experience requirements (e.g. coffee + bookshop, or 3+ multi-stop requests)
   if (experienceReqs.length >= 2 && !isExplicitSingleStop) {
-    const reqA = experienceReqs[0];
-    const reqB = experienceReqs[1];
+    const findBestPairForReqs = (
+      reqA: string,
+      reqB: string
+    ): [DecisionCandidateRead, DecisionCandidateRead] | null => {
+      const candsA = eligible.filter((c) => candidateMatchesRequirement(c, reqA));
+      const candsB = eligible.filter((c) => candidateMatchesRequirement(c, reqB));
+      if (candsA.length === 0 || candsB.length === 0) return null;
 
-    const candsA = eligible.filter((c) => candidateMatchesRequirement(c, reqA));
-    const candsB = eligible.filter((c) => candidateMatchesRequirement(c, reqB));
+      let bestPair: [DecisionCandidateRead, DecisionCandidateRead] | null = null;
+      let bestScore = -Infinity;
 
-    let bestPair: [DecisionCandidateRead, DecisionCandidateRead] | null = null;
-    let bestScore = -Infinity;
+      for (const a of candsA) {
+        if (!canAfford(a)) continue;
+        const knownCostA = parseCandidateCost(a.cost) ?? 0;
 
-    for (const a of candsA) {
-      if (!canAfford(a)) continue;
-      const costA = parseCandidateCost(a.cost);
-      if (costA === null) continue;
+        for (const b of candsB) {
+          if (a.option_id === b.option_id) continue;
+          if (!canAfford(b, knownCostA)) continue;
 
-      for (const b of candsB) {
-        if (a.option_id === b.option_id) continue;
-        if (!canAfford(b, costA)) continue;
+          // Variety check: do not pair 2 dining spots unless requirements explicitly allow food
+          const bothDining = isDiningCandidate(a) && isDiningCandidate(b);
+          if (bothDining && (!allowsFoodForRequirement(reqA) || !allowsFoodForRequirement(reqB))) {
+            continue;
+          }
 
-        // Variety check: do not pair 2 dining spots unless both requirements explicitly asked for food
-        const bothDining = isDiningCandidate(a) && isDiningCandidate(b);
-        if (bothDining && (reqA !== 'meal' || reqB !== 'meal')) {
-          continue;
+          const geoBonus = pairGeoBonus(a, b);
+          const pairScore =
+            a.score +
+            b.score +
+            geoBonus +
+            mealContextAdjustment(a) +
+            mealContextAdjustment(b) +
+            priceConfidencePenalty(a) +
+            priceConfidencePenalty(b) +
+            sequenceHoursAdjustment([a, b]);
+
+          if (pairScore > bestScore) {
+            bestScore = pairScore;
+            bestPair = [a, b];
+          }
         }
+      }
 
-        // Geographic affinity
-        let geoBonus = 0;
-        const dist = calculateHaversineDistance(a.latitude, a.longitude, b.latitude, b.longitude);
-        if (dist !== null) {
-          if (dist <= 1.5) geoBonus = 60; // Walking distance!
-          else if (dist <= 4.0) geoBonus = 30; // Short ride
-          else if (dist > 10.0) geoBonus = -40; // Avoid excessive travel
-        } else if (a.location && b.location && a.location.toLowerCase() === b.location.toLowerCase()) {
-          geoBonus = 25;
-        }
+      return bestPair;
+    };
 
-        const pairScore = a.score + b.score + geoBonus;
-        if (pairScore > bestScore) {
-          bestScore = pairScore;
-          bestPair = [a, b];
-        }
+    const reqPairs: Array<[string, string]> = [];
+    for (let i = 0; i < experienceReqs.length; i += 1) {
+      for (let j = i + 1; j < experienceReqs.length; j += 1) {
+        reqPairs.push([experienceReqs[i], experienceReqs[j]]);
       }
     }
 
-    if (bestPair) {
-      const ordered = orderStopsSensibly(bestPair, understanding);
+    let matchedPair: [DecisionCandidateRead, DecisionCandidateRead] | null = null;
+    for (const [reqA, reqB] of reqPairs) {
+      matchedPair = findBestPairForReqs(reqA, reqB);
+      if (matchedPair !== null) {
+        break;
+      }
+    }
+
+    if (matchedPair !== null) {
+      selectedCandidates.push(...matchedPair);
+      matchedPair.forEach((c) => selectedOptionIds.add(c.option_id));
+
+      // Add up to a 3rd stop when 3+ distinct requirements were asked for
+      if (experienceReqs.length >= 3) {
+        for (const req of experienceReqs) {
+          if (selectedCandidates.length >= 3) break;
+          if (selectedCandidates.some((c) => candidateMatchesRequirement(c, req))) continue;
+
+          const currentKnownCost = selectedCandidates.reduce(
+            (sum, c) => sum + (parseCandidateCost(c.cost) ?? 0),
+            0
+          );
+          let bestExtra: DecisionCandidateRead | null = null;
+          let bestExtraScore = -Infinity;
+
+          for (const cand of eligible) {
+            if (selectedOptionIds.has(cand.option_id)) continue;
+            if (!candidateMatchesRequirement(cand, req)) continue;
+            if (!canAfford(cand, currentKnownCost)) continue;
+            if (
+              !allowsFoodForRequirement(req) &&
+              selectedCandidates.some(isDiningCandidate) &&
+              isDiningCandidate(cand)
+            ) {
+              continue;
+            }
+            const bestGeo = Math.max(...selectedCandidates.map((s) => pairGeoBonus(s, cand)));
+            const extraScore =
+              cand.score +
+              bestGeo +
+              mealContextAdjustment(cand) +
+              priceConfidencePenalty(cand) +
+              sequenceHoursAdjustment([...selectedCandidates, cand]);
+            if (extraScore > bestExtraScore) {
+              bestExtraScore = extraScore;
+              bestExtra = cand;
+            }
+          }
+
+          if (bestExtra) {
+            selectedCandidates.push(bestExtra);
+            selectedOptionIds.add(bestExtra.option_id);
+          }
+        }
+      }
+
+      const ordered = orderStopsSensibly(selectedCandidates, understanding, intentText);
+      selectedCandidates.length = 0;
       selectedCandidates.push(...ordered);
-      ordered.forEach((c) => selectedOptionIds.add(c.option_id));
     }
   }
 
   // COMPOSITION STRATEGY 2: Single-focus or standard 2-stop composition if strategy 1 did not produce a pair
   if (selectedCandidates.length === 0) {
     if (experienceReqs.length >= 2) {
-      const topCand = eligible.find(
-        (candidate) => experienceReqs.some((requirement) => candidateMatchesRequirement(candidate, requirement)) && canAfford(candidate)
+      const topCand = pickBestScoring(
+        eligible.filter(
+          (candidate) =>
+            experienceReqs.some((requirement) => candidateMatchesRequirement(candidate, requirement)) &&
+            canAfford(candidate)
+        )
       );
       if (topCand) {
         selectedCandidates.push(topCand);
@@ -829,16 +1356,26 @@ export function buildProposedItinerary(
       }
     } else if (isExplicitSingleStop) {
       const explicitRequirement = experienceReqs[0];
-      const explicitDestination = experienceReqs.length === 0
-        ? explicitDestinationFromIntent(intentText)?.toLowerCase()
-        : null;
-      const topCand = eligible.find(
-        (candidate) =>
-          (explicitRequirement
-            ? candidateMatchesRequirement(candidate, explicitRequirement)
-            : Boolean(explicitDestination && `${candidate.name} ${candidate.location || ''} ${candidate.address || ''}`.toLowerCase().includes(explicitDestination))) &&
-          canAfford(candidate)
-      );
+      const explicitDestination =
+        experienceReqs.length === 0
+          ? explicitDestinationFromIntent(intentText)?.toLowerCase()
+          : null;
+      const topCand = explicitRequirement
+        ? pickBestScoring(
+            eligible.filter(
+              (candidate) =>
+                candidateMatchesRequirement(candidate, explicitRequirement) && canAfford(candidate)
+            )
+          )
+        : eligible.find(
+            (candidate) =>
+              Boolean(
+                explicitDestination &&
+                  `${candidate.name} ${candidate.location || ''} ${candidate.address || ''}`
+                    .toLowerCase()
+                    .includes(explicitDestination)
+              ) && canAfford(candidate)
+          ) || null;
       if (topCand) {
         selectedCandidates.push(topCand);
         selectedOptionIds.add(topCand.option_id);
@@ -846,11 +1383,12 @@ export function buildProposedItinerary(
     } else {
       // Pick Stop 1: top scoring candidate matching preferred categories or highest overall
       const preferredCats = understanding?.activity_types || [];
-      let topCand = preferredCats.length > 0
-        ? eligible.find((c) => preferredCats.includes(c.category) && canAfford(c))
-        : null;
+      let topCand =
+        preferredCats.length > 0
+          ? pickBestScoring(eligible.filter((c) => preferredCats.includes(c.category) && canAfford(c)))
+          : null;
       if (!topCand) {
-        topCand = eligible.find((c) => canAfford(c)) || null;
+        topCand = pickBestScoring(eligible.filter((c) => canAfford(c)));
       }
 
       if (topCand) {
@@ -887,7 +1425,13 @@ export function buildProposedItinerary(
             geoScore = 20;
           }
 
-          const combined = cand.score + varietyScore + geoScore;
+          const combined =
+            cand.score +
+            varietyScore +
+            geoScore +
+            mealContextAdjustment(cand) +
+            priceConfidencePenalty(cand) +
+            sequenceHoursAdjustment([topCand, cand]);
           if (combined > bestStop2Score) {
             bestStop2Score = combined;
             bestStop2 = cand;
@@ -898,7 +1442,7 @@ export function buildProposedItinerary(
           selectedCandidates.push(bestStop2);
           selectedOptionIds.add(bestStop2.option_id);
           // Order the 2 stops logically
-          const ordered = orderStopsSensibly(selectedCandidates, understanding);
+          const ordered = orderStopsSensibly(selectedCandidates, understanding, intentText);
           selectedCandidates.length = 0;
           selectedCandidates.push(...ordered);
         }

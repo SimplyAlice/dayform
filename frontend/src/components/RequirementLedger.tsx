@@ -67,9 +67,10 @@ export const RequirementLedger: React.FC<RequirementLedgerProps> = ({
   }
   const timeWindow = understanding?.time_window;
   if (timeWindow) {
+    const formattedWindow = timeWindow.replace(/_/g, ' ');
     held.push({
       glyph: '⏱',
-      label: timeWindow.charAt(0).toUpperCase() + timeWindow.slice(1),
+      label: formattedWindow.charAt(0).toUpperCase() + formattedWindow.slice(1),
       detail: 'Scheduled for this time window',
       tone: 'ok',
     });

@@ -114,3 +114,67 @@ async def test_live_network_fallback_on_error() -> None:
         # Should gracefully return Camps Bay places from verified catalog without raising
         assert len(places) >= 1
         assert any("Camps Bay" in (p.address or "") for p in places)
+
+
+@pytest.mark.asyncio
+async def test_live_network_populates_shared_cache_and_resolves_get_place() -> None:
+    import json
+    from unittest.mock import MagicMock
+
+    from app.infrastructure.planning.openstreetmap_provider import _SHARED_LIVE_OSM_CACHE
+
+    cache_key = "observatory:None"
+    had_prev = cache_key in _SHARED_LIVE_OSM_CACHE
+    prev_val = _SHARED_LIVE_OSM_CACHE.get(cache_key)
+    payload = [
+        {
+            "class": "highway",
+            "type": "residential",
+            "name": "Lower Main Road",
+            "display_name": "Lower Main Road, Observatory, Cape Town",
+            "lat": "-33.9380",
+            "lon": "18.4700",
+            "address": {"road": "Lower Main Road", "suburb": "Observatory"},
+        },
+        {
+            "class": "amenity",
+            "type": "cafe",
+            "name": "Obz Corner Cafe",
+            "display_name": "Obz Corner Cafe, Lower Main Rd, Observatory, Cape Town",
+            "lat": "-33.9389",
+            "lon": "18.4694",
+            "address": {"amenity": "Obz Corner Cafe", "suburb": "Observatory"},
+        },
+    ]
+
+    mock_response = MagicMock()
+    mock_response.__enter__.return_value = mock_response
+    mock_response.__exit__.return_value = False
+    mock_response.read.return_value = json.dumps(payload).encode("utf-8")
+
+    try:
+        _SHARED_LIVE_OSM_CACHE.pop(cache_key, None)
+        online_provider = OpenStreetMapInformationProvider(enable_network=True, timeout_seconds=0.5)
+        with patch("urllib.request.urlopen", return_value=mock_response):
+            places = await online_provider.find_places(OptionSearchCriteria(location="Observatory"))
+
+        assert online_provider.source.is_live is True
+        assert online_provider.source.freshness == FreshnessKind.LIVE
+        live_cafe = next((p for p in places if p.name == "Obz Corner Cafe"), None)
+        assert live_cafe is not None
+        assert live_cafe.price_from is None
+        assert live_cafe.opening_hours is None
+        assert all(p.name != "Lower Main Road" for p in places)
+
+        # Second provider instance (default cache shared across requests) resolves the live UUID.
+        second_provider = OpenStreetMapInformationProvider(enable_network=False)
+        resolved = await second_provider.get_place(live_cafe.id)
+        assert resolved is not None
+        assert resolved.id == live_cafe.id
+        assert resolved.name == "Obz Corner Cafe"
+    finally:
+        if had_prev and prev_val is not None:
+            _SHARED_LIVE_OSM_CACHE[cache_key] = prev_val
+        else:
+            _SHARED_LIVE_OSM_CACHE.pop(cache_key, None)
+

@@ -14,12 +14,19 @@ import type {
   UnderstandingRead,
 } from '../types/planning';
 import type { DecisionCandidateRead } from '../types/planning';
+import { formatCapeTownClock } from './itineraryBuilder.ts';
 
 const TIME_PHRASES: Record<string, string> = {
   morning: 'A Morning',
+  morning_and_afternoon: 'A Full Day',
+  all_day: 'A Full Day',
+  full_day: 'A Full Day',
   lunch: 'A Lunch',
   afternoon: 'An Afternoon',
+  afternoon_and_evening: 'An Afternoon & Evening',
+  after_work: 'An After-Work',
   evening: 'An Evening',
+  evening_and_night: 'An Evening',
   night: 'An Evening',
 };
 
@@ -232,10 +239,7 @@ export function planReadiness(
 /* -------------------------------------------------------------------------- */
 
 function localClock(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  return formatCapeTownClock(iso);
 }
 
 export interface DayBounds {

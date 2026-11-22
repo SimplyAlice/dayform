@@ -407,3 +407,118 @@ def test_evaluate_place_evidence_matches_specific_experience_requirement() -> No
     assert len(req_reasons) == 1
     assert "historic streets" in req_reasons[0].message
 
+
+def test_evaluate_activity_checks_opening_hours_metadata() -> None:
+    act = _activity(
+        name="Weekday Museum Walk",
+        metadata={"opening_hours": "Tue-Fri 09:00-17:00"},
+    )
+    criteria = DecisionCriteria(location="Cape Town", day_of_week="Saturday", start_time="11:00")
+    candidate = evaluate_activity(act, criteria)
+
+    assert candidate.is_eligible is False
+    oh = next(r for r in candidate.reasons if r.type is ReasonType.OPENING_HOURS)
+    assert oh.outcome is ReasonOutcome.VIOLATED
+
+
+def test_requested_place_exact_time_disqualification_and_range_fallback() -> None:
+    pot_luck = _place(
+        name="The Pot Luck Club",
+        price_from=Decimal("380"),
+        opening_hours="Tue-Sat 12:30-14:30 & 18:00-22:30",
+    )
+    open_bistro = _place(
+        name="Gardens Courtyard Bistro",
+        price_from=Decimal("240"),
+        opening_hours="Daily 11:00-22:00",
+    )
+
+    # Exact 16:00 start with no explicit range in time_window ("evening") must reject Pot Luck Club
+    exact_closed = DecisionCriteria(
+        location="Cape Town",
+        day_of_week="Saturday",
+        start_time="16:00",
+        end_time="22:00",
+        time_window="evening",
+        time_confidence="exact",
+        requested_places=("The Pot Luck Club",),
+    )
+    res_closed = decide(exact_closed, [pot_luck, open_bistro], [])
+    pot_cand = next(c for c in res_closed.candidates if c.name == "The Pot Luck Club")
+    assert pot_cand.is_eligible is False
+    assert res_closed.trade_off_summary is not None
+    assert "The Pot Luck Club" in res_closed.trade_off_summary
+
+    # Explicit "14:00-19:00" span in time_window allows falling back to the 18:00 evening shift
+    span_criteria = DecisionCriteria(
+        location="Cape Town",
+        day_of_week="Saturday",
+        start_time="14:00",
+        end_time="19:00",
+        time_window="14:00-19:00",
+        time_confidence="exact",
+        requested_places=("The Pot Luck Club",),
+    )
+    res_span = decide(span_criteria, [pot_luck, open_bistro], [])
+    pot_span = next(c for c in res_span.candidates if c.name == "The Pot Luck Club")
+    assert pot_span.is_eligible is True
+    assert res_span.eligible[0].name == "The Pot Luck Club"
+
+
+def test_requested_place_over_budget_reports_honest_tradeoff_summary() -> None:
+    la_colombe = _place(name="La Colombe Fine Dining", price_from=Decimal("950"))
+    affordable = _place(name="Maria's Greek Cafe", price_from=Decimal("190"))
+    criteria = DecisionCriteria(
+        location="Cape Town",
+        maximum_cost=Decimal("500"),
+        requested_places=("La Colombe Fine Dining",),
+    )
+    result = decide(criteria, [la_colombe, affordable], [])
+    la_cand = next(c for c in result.candidates if c.name == "La Colombe Fine Dining")
+    assert la_cand.is_eligible is False
+    assert result.trade_off_summary is not None
+    assert "La Colombe Fine Dining" in result.trade_off_summary
+    assert "exceeds your R500 budget ceiling" in result.trade_off_summary
+
+
+def test_meal_period_alignment_ranks_dinner_over_coffee_and_keeps_score_non_negative() -> None:
+    roastery = _place(
+        name="Morning Espresso Roastery",
+        description="Specialty coffee roastery and breakfast pastries.",
+        price_from=Decimal("80"),
+    )
+    bistro = _place(
+        name="Courtyard Evening Bistro",
+        description="Candlelit courtyard restaurant with dinner and wine bar.",
+        price_from=Decimal("220"),
+    )
+    evening = DecisionCriteria(time_window="evening", start_time="18:00")
+
+    cand_coffee = evaluate_place(roastery, evening)
+    cand_bistro = evaluate_place(bistro, evening)
+    assert cand_coffee.score >= 0
+    assert cand_bistro.score > cand_coffee.score
+
+
+def test_trade_off_summary_reflects_requested_location_for_unverified_vibe() -> None:
+    place = _place(name="Kirstenbosch Cafe", address="Rhodes Dr, Newlands, Cape Town")
+    criteria = DecisionCriteria(
+        location="Southern Suburbs",
+        semantic_descriptors=("dark themed",),
+    )
+    result = decide(criteria, [place], [])
+    assert result.trade_off_summary is not None
+    assert "in Southern Suburbs." in result.trade_off_summary
+    assert "in Cape Town." not in result.trade_off_summary
+
+
+def test_street_alias_location_scope_matches_abbreviation_only() -> None:
+    kloof = _place(name="Kloof Street House", address="30 Kloof St, Gardens, Cape Town")
+    long_st = _place(name="Long St Bistro", address="10 Long Street, Cape Town")
+    generic_st = _place(name="Other Street Cafe", address="10 Example Street, Green Point, Cape Town")
+
+    criteria = DecisionCriteria(location="Kloof Street")
+    assert evaluate_place(kloof, criteria).is_eligible is True
+    assert evaluate_place(long_st, criteria).is_eligible is False
+    assert evaluate_place(generic_st, criteria).is_eligible is False
+

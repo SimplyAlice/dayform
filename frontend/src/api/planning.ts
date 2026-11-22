@@ -17,6 +17,11 @@ import type {
   SelectOptionRequest,
 } from '../types/planning';
 
+export interface CreatePlanFromIntentOptions {
+  overrideDate?: boolean;
+  overrideTime?: boolean;
+}
+
 /**
  * Creates a structured plan from a free-text intention.
  * Endpoint: POST /api/v1/planning/requests
@@ -25,13 +30,16 @@ export async function createPlanFromIntent(
   request: string,
   origin?: string,
   startTime?: string,
-  transportPreference?: string
+  transportPreference?: string,
+  options?: CreatePlanFromIntentOptions
 ): Promise<PlanRead> {
   const body: CreatePlanFromIntentRequest = {
     request,
     ...(origin && origin.trim() ? { origin: origin.trim() } : {}),
     ...(startTime && startTime.trim() ? { start_time: startTime.trim() } : {}),
     ...(transportPreference && transportPreference.trim() ? { transport_preference: transportPreference.trim() } : {}),
+    ...(options?.overrideDate ? { override_date: true } : {}),
+    ...(options?.overrideTime ? { override_time: true } : {}),
   };
   return apiClient<PlanRead>('/planning/requests', {
     method: 'POST',
@@ -90,11 +98,16 @@ export async function addOptionToPlan(
  */
 export async function modifyPlan(
   planId: string,
-  request: string
+  request: string,
+  proposedItems?: SelectOptionRequest[]
 ): Promise<PlanRead> {
+  const body =
+    proposedItems && proposedItems.length > 0
+      ? { request, proposed_items: proposedItems }
+      : { request };
   return apiClient<PlanRead>(`/planning/plans/${planId}/modifications`, {
     method: 'POST',
-    body: JSON.stringify({ request }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -104,11 +117,16 @@ export async function modifyPlan(
  */
 export async function proposePlanAdaptation(
   planId: string,
-  request: string
+  request: string,
+  proposedItems?: SelectOptionRequest[]
 ): Promise<PlanAdaptationRead> {
+  const body =
+    proposedItems && proposedItems.length > 0
+      ? { request, proposed_items: proposedItems }
+      : { request };
   return apiClient<PlanAdaptationRead>(`/planning/plans/${planId}/adapt`, {
     method: 'POST',
-    body: JSON.stringify({ request }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -118,11 +136,16 @@ export async function proposePlanAdaptation(
  */
 export async function applyPlanAdaptation(
   planId: string,
-  request: string
+  request: string,
+  proposedItems?: SelectOptionRequest[]
 ): Promise<PlanRead> {
+  const body =
+    proposedItems && proposedItems.length > 0
+      ? { request, proposed_items: proposedItems }
+      : { request };
   return apiClient<PlanRead>(`/planning/plans/${planId}/adapt/apply`, {
     method: 'POST',
-    body: JSON.stringify({ request }),
+    body: JSON.stringify(body),
   });
 }
 

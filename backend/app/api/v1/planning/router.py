@@ -65,6 +65,7 @@ from app.domain.entities.planning.live_intelligence import (
 from app.domain.entities.planning.plan import Plan, PlanStatus
 from app.domain.entities.planning.plan_item import PlanItem, PlanItemType
 from app.domain.entities.planning.requirements import requirement_by_slug
+from app.domain.entities.planning.temporal import to_cape_town
 from app.domain.entities.planning.understanding import PlanningUnderstanding
 from app.infrastructure.db.models import User
 
@@ -192,6 +193,7 @@ class UnderstandingRead(BaseModel):
     # The same requirements in the user's language. The slugs are the domain
     # identity; these are what a person should read back.
     experience_requirement_labels: list[str] = Field(default_factory=list)
+    requested_places: list[str] = Field(default_factory=list)
     setting_preference: str | None = None
     weather_context: str | None = None
     ambiguities: list[str] = Field(default_factory=list)
@@ -199,6 +201,11 @@ class UnderstandingRead(BaseModel):
 
     @classmethod
     def from_understanding(cls, u: PlanningUnderstanding) -> UnderstandingRead:
+        effective_budget = (
+            u.budget_model.effective_limit(u.people_count or 1)
+            if u.budget_model is not None
+            else u.budget_amount
+        )
         return cls(
             goal=u.goal,
             occasion=u.occasion,
@@ -214,7 +221,7 @@ class UnderstandingRead(BaseModel):
             location_is_inferred=u.location_is_inferred,
             origin=u.origin,
             transport_mode=u.transport_mode,
-            budget_amount=u.budget_amount,
+            budget_amount=effective_budget,
             budget_kind=u.budget_kind.value,
             preferences=list(u.preferences),
             exclusions=list(u.exclusions),
@@ -226,22 +233,12 @@ class UnderstandingRead(BaseModel):
                 for slug in u.experience_requirements
                 if requirement_by_slug(slug) is not None
             ],
+            requested_places=list(u.requested_places),
             setting_preference=u.setting_preference,
             weather_context=u.weather_context,
             ambiguities=list(u.ambiguities),
             provenance=dict(u.provenance),
         )
-
-
-class PlanModifyRequest(BaseModel):
-    request: str = Field(..., min_length=1, max_length=5000)
-
-
-class CreatePlanFromIntentRequest(BaseModel):
-    request: str = Field(..., min_length=1, max_length=5000)
-    origin: str | None = Field(default=None, max_length=255)
-    start_time: str | None = Field(default=None, max_length=100)
-    transport_preference: str | None = Field(default=None, max_length=50)
 
 
 class SelectOptionRequest(BaseModel):
@@ -252,6 +249,20 @@ class SelectOptionRequest(BaseModel):
     position: int | None = Field(default=None, ge=0)
     start_time: datetime | None = None
     end_time: datetime | None = None
+
+
+class PlanModifyRequest(BaseModel):
+    request: str = Field(..., min_length=1, max_length=5000)
+    proposed_items: list[SelectOptionRequest] | None = None
+
+
+class CreatePlanFromIntentRequest(BaseModel):
+    request: str = Field(..., min_length=1, max_length=5000)
+    origin: str | None = Field(default=None, max_length=255)
+    start_time: str | None = Field(default=None, max_length=100)
+    transport_preference: str | None = Field(default=None, max_length=50)
+    override_date: bool = False
+    override_time: bool = False
 
 
 class ContextRead(BaseModel):
@@ -827,6 +838,8 @@ class PlanAdaptationRead(BaseModel):
     budget_delta: Decimal | None = None
     is_feasible: bool = True
     feasibility_note: str | None = None
+    updated_budget_max: Decimal | None = None
+    updated_location: str | None = None
 
     @classmethod
     def from_domain(cls, adaptation: PlanAdaptation) -> PlanAdaptationRead:
@@ -842,11 +855,18 @@ class PlanAdaptationRead(BaseModel):
             budget_delta=adaptation.budget_delta,
             is_feasible=adaptation.is_feasible,
             feasibility_note=adaptation.feasibility_note,
+            updated_budget_max=adaptation.updated_budget_max,
+            updated_location=(
+                adaptation.updated_context.location
+                if adaptation.updated_context is not None
+                else None
+            ),
         )
 
 
 class ApplyAdaptationRequest(BaseModel):
     request: str = Field(..., min_length=1, max_length=5000)
+    proposed_items: list[SelectOptionRequest] | None = None
 
 
 class ExecutionActionRead(BaseModel):
@@ -975,12 +995,20 @@ def _build_plan_understanding_read(plan: Plan) -> UnderstandingRead:
 
     stored_exclusions: list[str] = []
     stored_preferences: list[str] = []
+    stored_descriptors: list[str] = []
+    stored_requirements: list[str] = []
+    stored_requested_places: list[str] = []
     stored_occasion: str | None = None
     stored_date: str | None = None
     stored_time: str | None = None
     stored_start_time: str | None = None
     stored_end_time: str | None = None
+    stored_time_confidence: str | None = None
+    stored_deadline: str | None = None
+    stored_setting: str | None = None
+    stored_weather: str | None = None
     stored_duration_limit: int | None = None
+    has_area_constraint = False
 
     for c in plan.constraints:
         if c.type is ConstraintType.REQUIREMENT:
@@ -992,11 +1020,29 @@ def _build_plan_understanding_read(plan: Plan) -> UnderstandingRead:
                 stored_time = c.value.split(":", 1)[1]
             elif c.value.startswith("start_time:"):
                 stored_start_time = c.value.split(":", 1)[1]
+            elif c.value.startswith("time_confidence:"):
+                stored_time_confidence = c.value.split(":", 1)[1]
             elif c.value.startswith("end_time:"):
                 stored_end_time = c.value.split(":", 1)[1]
+            elif c.value.startswith("deadline:"):
+                stored_deadline = c.value.split(":", 1)[1]
+            elif c.value.startswith("setting:"):
+                stored_setting = c.value.split(":", 1)[1]
+            elif c.value.startswith("weather:"):
+                stored_weather = c.value.split(":", 1)[1]
+            elif c.value.startswith("requirement:"):
+                stored_requirements.append(c.value.split(":", 1)[1])
+            elif c.value.startswith("requested_place:"):
+                stored_requested_places.append(c.value.split(":", 1)[1])
+            elif c.value.startswith("area:"):
+                has_area_constraint = True
         elif c.type is ConstraintType.PREFERENCE:
             if c.value.startswith("occasion:"):
                 stored_occasion = c.value.split(":", 1)[1]
+            elif c.value.startswith("descriptor:"):
+                stored_descriptors.append(c.value.split(":", 1)[1])
+            elif c.value.startswith("budget_priority:") or c.value == "budget_per_person":
+                continue
             else:
                 stored_preferences.append(c.value)
         elif c.type is ConstraintType.TIME_MAX:
@@ -1016,9 +1062,26 @@ def _build_plan_understanding_read(plan: Plan) -> UnderstandingRead:
 
     merged_exclusions = list(dict.fromkeys((list(parsed.exclusions) if parsed else []) + stored_exclusions))
     merged_preferences = list(dict.fromkeys((list(parsed.preferences) if parsed else []) + stored_preferences))
+    merged_descriptors = list(dict.fromkeys((list(parsed.semantic_descriptors) if parsed else []) + stored_descriptors))
+    merged_requirements = list(dict.fromkeys((list(parsed.experience_requirements) if parsed else []) + stored_requirements))
+    merged_requested_places = list(dict.fromkeys((list(parsed.requested_places) if parsed else []) + stored_requested_places))
 
-    context_start = plan.context.start_time.strftime("%H:%M") if plan.context and plan.context.start_time else None
-    context_end = plan.context.end_time.strftime("%H:%M") if plan.context and plan.context.end_time else None
+    context_start = (
+        to_cape_town(plan.context.start_time).strftime("%H:%M")
+        if plan.context and plan.context.start_time
+        else None
+    )
+    context_end = (
+        to_cape_town(plan.context.end_time).strftime("%H:%M")
+        if plan.context and plan.context.end_time
+        else None
+    )
+
+    location_inferred = (
+        False
+        if has_area_constraint or (parsed is not None and location != parsed.location and location != "Cape Town")
+        else (parsed.location_is_inferred if parsed else True)
+    )
 
     return UnderstandingRead(
         goal=plan.title or (parsed.goal if parsed else plan.intention),
@@ -1028,17 +1091,32 @@ def _build_plan_understanding_read(plan: Plan) -> UnderstandingRead:
         date_spec=stored_date or (parsed.date_spec if parsed else None),
         time_window=stored_time or (parsed.time_window if parsed else None),
         start_time=stored_start_time or (parsed.start_time if parsed else context_start),
-        end_time=stored_end_time or (parsed.end_time if parsed else context_end),
-        time_confidence=parsed.time_confidence if parsed else "approximate",
+        end_time=stored_end_time or stored_deadline or (parsed.end_time if parsed else context_end),
+        time_confidence=stored_time_confidence or (parsed.time_confidence if parsed else "approximate"),
         duration_limit_minutes=stored_duration_limit or (parsed.duration_limit_minutes if parsed else None),
         location=location,
-        location_is_inferred=parsed.location_is_inferred if parsed else True,
+        location_is_inferred=location_inferred,
         origin=plan.context.origin if plan.context else (parsed.origin if parsed else None),
+        transport_mode=(
+            plan.context.transport_mode
+            if plan.context and plan.context.transport_mode
+            else (parsed.transport_mode if parsed else None)
+        ),
         budget_amount=budget_amount,
         budget_kind=budget_kind,
         preferences=merged_preferences,
         exclusions=merged_exclusions,
         activity_types=[cat.value for cat in parsed.activity_types] if parsed else [],
+        semantic_descriptors=merged_descriptors,
+        experience_requirements=merged_requirements,
+        experience_requirement_labels=[
+            requirement_by_slug(slug).label
+            for slug in merged_requirements
+            if requirement_by_slug(slug) is not None
+        ],
+        requested_places=merged_requested_places,
+        setting_preference=stored_setting or (parsed.setting_preference if parsed else None),
+        weather_context=stored_weather or (parsed.weather_context if parsed else None),
         ambiguities=list(parsed.ambiguities) if parsed else [],
         provenance=dict(parsed.provenance) if parsed else {},
     )
@@ -1072,14 +1150,33 @@ async def create_plan_from_request(
     if body.start_time and body.start_time.strip():
         st_clean = body.start_time.strip()
         try:
-            parsed_dt = datetime.fromisoformat(st_clean)
-            understanding = replace(
-                understanding,
-                start_time=parsed_dt.strftime("%H:%M"),
-                date_spec=parsed_dt.strftime("%Y-%m-%d"),
-            )
+            parsed_dt = to_cape_town(datetime.fromisoformat(st_clean.replace("Z", "+00:00")))
+            ui_time = parsed_dt.strftime("%H:%M")
+            ui_date = parsed_dt.strftime("%Y-%m-%d")
+            date_explicit_in_prompt = understanding.provenance.get("date") == "explicit"
+
+            if body.override_date or body.override_time:
+                new_start_time = ui_time if body.override_time else understanding.start_time
+                new_date_spec = ui_date if body.override_date else understanding.date_spec
+            else:
+                # Backwards-compatible fallback when older callers pass raw start_time without flags:
+                # fill only missing/implicit date or unset start_time without clobbering prompt time windows.
+                new_start_time = ui_time if understanding.start_time is None else understanding.start_time
+                new_date_spec = ui_date if not date_explicit_in_prompt else understanding.date_spec
+
+            updates: dict[str, object] = {
+                "start_time": new_start_time,
+                "date_spec": new_date_spec,
+            }
+            if body.override_time:
+                updates["time_confidence"] = "exact"
+                if understanding.provenance.get("time_window") == "inferred":
+                    updates["time_window"] = f"from_{new_start_time}"
+                    updates["end_time"] = None
+            understanding = replace(understanding, **updates)
         except Exception:
-            understanding = replace(understanding, start_time=st_clean)
+            if body.override_time or understanding.start_time is None:
+                understanding = replace(understanding, start_time=st_clean)
     plan = await service.create_plan_from_understanding(current_user.id, understanding)
     return PlanRead.from_plan(plan, understanding=understanding)
 
@@ -1108,7 +1205,22 @@ async def adapt_plan(
     adaptation_service: Annotated[PlanAdaptationService, Depends(get_plan_adaptation_service)],
 ) -> PlanAdaptationRead:
     try:
-        adaptation = await adaptation_service.propose_adaptation(current_user.id, plan_id, body.request)
+        override_items = None
+        if body.proposed_items:
+            override_items = await adaptation_service.build_items_from_options(
+                current_user.id,
+                plan_id,
+                [
+                    (p.option_id, p.option_type, p.position, p.start_time, p.end_time)
+                    for p in body.proposed_items
+                ],
+            )
+        adaptation = await adaptation_service.propose_adaptation(
+            current_user.id,
+            plan_id,
+            body.request,
+            override_items=override_items,
+        )
         return PlanAdaptationRead.from_domain(adaptation)
     except PlanningNotFoundError as exc:
         raise _not_found(exc) from exc
@@ -1124,7 +1236,22 @@ async def apply_adaptation(
     adaptation_service: Annotated[PlanAdaptationService, Depends(get_plan_adaptation_service)],
 ) -> PlanRead:
     try:
-        adaptation = await adaptation_service.propose_adaptation(current_user.id, plan_id, body.request)
+        override_items = None
+        if body.proposed_items:
+            override_items = await adaptation_service.build_items_from_options(
+                current_user.id,
+                plan_id,
+                [
+                    (p.option_id, p.option_type, p.position, p.start_time, p.end_time)
+                    for p in body.proposed_items
+                ],
+            )
+        adaptation = await adaptation_service.propose_adaptation(
+            current_user.id,
+            plan_id,
+            body.request,
+            override_items=override_items,
+        )
         updated = await adaptation_service.apply_adaptation(current_user.id, plan_id, adaptation)
         return PlanRead.from_plan(updated)
     except PlanningNotFoundError as exc:

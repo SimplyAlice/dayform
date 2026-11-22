@@ -223,3 +223,83 @@ def test_a_specific_intent_drives_the_right_category_not_generic_broadening(
         assert broad not in reading.activity_types
 
 
+def test_multi_period_windows_and_per_person_budget(engine: DeterministicUnderstandingEngine) -> None:
+    u_morning_aft = engine.parse("Explore Cape Town morning and afternoon")
+    assert u_morning_aft.time_window == "morning_and_afternoon"
+    assert u_morning_aft.start_time == "09:00"
+    assert u_morning_aft.end_time == "17:30"
+
+    u_aft_eve = engine.parse("Saturday afternoon into evening around Waterfront")
+    assert u_aft_eve.time_window == "afternoon_and_evening"
+    assert u_aft_eve.start_time == "12:30"
+    assert u_aft_eve.end_time == "22:00"
+
+    u_eve_night = engine.parse("Drinks evening and night in CBD")
+    assert u_eve_night.time_window == "evening_and_night"
+    assert u_eve_night.start_time == "18:00"
+    assert u_eve_night.end_time == "23:30"
+
+    u_all_day = engine.parse("All day itinerary in Cape Town")
+    assert u_all_day.time_window == "all_day"
+    assert u_all_day.start_time == "09:00"
+
+    u_per_person = engine.parse("Dinner with a friend, R300 each")
+    assert u_per_person.people_count == 2
+    assert u_per_person.budget_model.per_person is True
+    assert u_per_person.budget_model.effective_limit(2) == Decimal("600")
+
+
+def test_named_venues_are_masked_from_false_area_locks(engine: DeterministicUnderstandingEngine) -> None:
+    ksh = engine.parse("Dinner at Kloof Street House on Saturday evening")
+    assert ksh.location == "Cape Town"
+    assert ksh.location_is_inferred is True
+    assert "Kloof Street House" in ksh.requested_places
+
+    bungalow = engine.parse("Sunset dinner at The Bungalow Camps Bay")
+    assert bungalow.location == "Cape Town"
+    assert bungalow.location_is_inferred is True
+    assert "The Bungalow Camps Bay" in bungalow.requested_places
+
+    street_only = engine.parse("Dinner on Kloof Street on Saturday evening")
+    assert street_only.location == "Kloof Street"
+    assert street_only.location_is_inferred is False
+    assert street_only.requested_places == ()
+
+    pot_luck = engine.parse("Dinner at The Pot Luck Club at 16:00 on Saturday")
+    assert "The Pot Luck Club" in pot_luck.requested_places
+    assert pot_luck.start_time == "16:00"
+    assert pot_luck.time_confidence == "exact"
+
+
+def test_craft_market_and_category_hygiene(engine: DeterministicUnderstandingEngine) -> None:
+    from app.domain.entities.planning.requirements import (
+        CandidateEvidence,
+        match_requirement,
+        requirement_by_slug,
+    )
+
+    artisan = engine.parse("Grab an artisan sandwich and craft beer")
+    assert "art" not in artisan.experience_requirements
+    assert InformationCategory.CULTURE not in artisan.activity_types
+
+    market = engine.parse("Local culture, historic streets, and a craft food market")
+    assert "craft_food_market" in market.experience_requirements
+    assert "local_market" not in market.experience_requirements
+    assert "meal" not in market.experience_requirements
+
+    food_evidence = CandidateEvidence(
+        name="Heritage Bistro",
+        category=InformationCategory.FOOD,
+        description="Historic courtyard restaurant with local culture charm.",
+    )
+    assert match_requirement(requirement_by_slug("historic_streets"), food_evidence, "Heritage Bistro") is None
+    assert match_requirement(requirement_by_slug("local_culture"), food_evidence, "Heritage Bistro") is None
+
+    museum_evidence = CandidateEvidence(
+        name="City History Museum",
+        category=InformationCategory.CULTURE,
+        description="National museum with a small coffee counter in the foyer.",
+    )
+    assert match_requirement(requirement_by_slug("meal"), museum_evidence, "City History Museum") is None
+
+

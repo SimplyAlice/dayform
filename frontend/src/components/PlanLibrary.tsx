@@ -165,6 +165,7 @@ export const PlanLibrary: React.FC<PlanLibraryProps> = ({ onOpenPlan, onNewPlan 
       const dt = new Date(startTime);
       if (isNaN(dt.getTime())) return 'Flexible time';
       return dt.toLocaleDateString('en-ZA', {
+        timeZone: 'Africa/Johannesburg',
         weekday: 'short',
         day: 'numeric',
         month: 'short',

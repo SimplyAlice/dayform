@@ -270,7 +270,6 @@ REQUIREMENT_TAXONOMY: tuple[IntentRequirement, ...] = (
             "market",
             "stalls",
             "bazaar",
-            "artisan",
             "handmade",
         ),
         related_categories=(InformationCategory.SHOPPING, InformationCategory.FOOD),
@@ -488,15 +487,14 @@ REQUIREMENT_TRIGGERS: dict[str, tuple[str, ...]] = {
         r"\bcobbled\b",
     ),
     "craft_food_market": (
-        r"\bcraft\b",
-        r"\bartisan\b",
+        r"\bcraft\s+(?:&\s+|and\s+)?food\s+markets?\b",
+        r"\bfood\s+markets?\b",
+        r"\bcraft\s+markets?\b",
+        r"\bartisan\s+markets?\b",
+        r"\bfarmers'?\s+markets?\b",
         r"\bhandmade\b",
-        r"\bfood market\b",
-        r"\bcraft market\b",
-        r"\bfarmers'? market\b",
-        r"\bmarket\b",
-        r"\bmarkets\b",
-        r"\bfood hall\b",
+        r"\bmarkets?\b",
+        r"\bfood\s+hall\b",
     ),
     "local_market": (
         r"\bmarket\b",
@@ -647,8 +645,20 @@ def match_requirement(
     """The first real piece of evidence for `requirement`, or None.
 
     A candidate's category is deliberately not sufficient on its own: too many
-    venues share a category for it to prove a specific request was met.
+    venues share a category for it to prove a specific request was met. At the
+    same time, when a category IS known, non-food shops/galleries/gardens must
+    not satisfy a meal request on a stray "coffee" word, and food markets/pubs
+    must not satisfy local_culture or historic_streets on generic text alone.
     """
+    if evidence.category is not None:
+        if requirement.slug == "meal" and evidence.category is not InformationCategory.FOOD:
+            return None
+        if (
+            requirement.slug in {"local_culture", "historic_streets"}
+            and evidence.category is not InformationCategory.CULTURE
+        ):
+            return None
+
     for field, value in evidence.searchable_fields():
         haystack = _normalize(value)
         for term in requirement.evidence_terms:

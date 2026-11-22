@@ -469,3 +469,66 @@ def test_no_preference_leaves_preference_status_unstated() -> None:
     assert result.transport_preference is None
     assert result.transport_preference_honoured is None
     assert all(leg.preference_honoured is None for leg in result.legs)
+
+
+def test_closed_at_scheduled_time_converts_utc_stops_to_cape_town_wall_clock() -> None:
+    from app.application.planning.orchestration_service import (
+        OrchestratedStop,
+        _closed_at_scheduled_time,
+    )
+
+    # 06:30 UTC is 08:30 SAST on Saturday 2026-09-26, inside Sat 08:15-14:00.
+    saturday_morning_utc = OrchestratedStop(
+        name="Oranjezicht City Farm Market",
+        location="V&A Waterfront, Cape Town",
+        address="Granger Bay Blvd, V&A Waterfront, Cape Town",
+        opening_hours="Sat 08:15-14:00, Sun 09:00-14:00",
+        phone=None,
+        source_url=None,
+        reservation_url=None,
+        category="food",
+        estimated_cost=Decimal("100"),
+        duration_minutes=60,
+        start_time=datetime(2026, 9, 26, 6, 30, tzinfo=UTC),
+        end_time=datetime(2026, 9, 26, 7, 30, tzinfo=UTC),
+    )
+    assert _closed_at_scheduled_time(saturday_morning_utc) is None
+
+    # 15:30 UTC is 17:30 SAST -> open on arrival, but a 60-minute visit ends at 18:30 after 18:00 close.
+    closes_mid_visit_utc = OrchestratedStop(
+        name="Early Closing Gallery",
+        location="Cape Town",
+        address="Long St, Cape Town",
+        opening_hours="Daily 11:00-18:00",
+        phone=None,
+        source_url=None,
+        reservation_url=None,
+        category="culture",
+        estimated_cost=Decimal("50"),
+        duration_minutes=60,
+        start_time=datetime(2026, 9, 26, 15, 30, tzinfo=UTC),
+        end_time=datetime(2026, 9, 26, 16, 30, tzinfo=UTC),
+    )
+    mid_msg = _closed_at_scheduled_time(closes_mid_visit_utc)
+    assert mid_msg is not None
+    assert "closes before a visit from 17:30 to 18:30 can finish" in mid_msg
+
+    # 16:30 UTC is 18:30 SAST -> already closed at arrival.
+    closed_on_arrival_utc = OrchestratedStop(
+        name="Early Closing Gallery",
+        location="Cape Town",
+        address="Long St, Cape Town",
+        opening_hours="Daily 11:00-18:00",
+        phone=None,
+        source_url=None,
+        reservation_url=None,
+        category="culture",
+        estimated_cost=Decimal("50"),
+        duration_minutes=60,
+        start_time=datetime(2026, 9, 26, 16, 30, tzinfo=UTC),
+        end_time=datetime(2026, 9, 26, 17, 30, tzinfo=UTC),
+    )
+    closed_msg = _closed_at_scheduled_time(closed_on_arrival_utc)
+    assert closed_msg is not None
+    assert "it is closed at 18:30" in closed_msg
+

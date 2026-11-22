@@ -18,7 +18,11 @@ import {
 } from '../api/planning';
 import { TransitionBadge } from './TransitionBadge';
 import { TransportLeg } from './TransportLeg';
-import { formatExactCurrency, summarizeItineraryCosts } from '../utils/itineraryBuilder';
+import {
+  formatCapeTownClock,
+  formatExactCurrency,
+  summarizeItineraryCosts,
+} from '../utils/itineraryBuilder';
 import { planSummaryLine, planTitle } from '../utils/planVoice';
 import { StageFrame } from './StageFrame';
 import {
@@ -529,7 +533,7 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
                         {item.start_time && (
                           <div className="saved-stop-time">
                             <IconClock size={12} />
-                            <span>{new Date(item.start_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                            <span>{formatCapeTownClock(item.start_time) || 'FLEX'}</span>
                           </div>
                         )}
                         <span className="saved-stop-cost">

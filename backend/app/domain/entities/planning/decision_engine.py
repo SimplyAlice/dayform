@@ -43,6 +43,10 @@ ACTIVITY_TYPE_FIT_SCORE = 20
 TEMPORAL_FIT_SCORE = 20
 SEMANTIC_MATCH_SCORE = 15
 EXPERIENCE_MATCH_SCORE = 45
+REQUESTED_PLACE_EXACT_SCORE = 100
+REQUESTED_PLACE_RELATED_SCORE = 50
+EVENING_DINING_BONUS = 15
+MORNING_BRUNCH_PENALTY = 20
 
 
 def decide(
@@ -132,6 +136,12 @@ def evaluate_place(place: Place, criteria: DecisionCriteria) -> DecisionCandidat
     exp_matched = _assess_experience_requirements(
         place.name, place.description, place.category, place.address, place.location, criteria.experience_requirements, reasons
     )
+    req_exact, req_related = _assess_requested_places(
+        place.name, criteria.requested_places, reasons
+    )
+    meal_align_delta = _assess_meal_period_alignment(
+        place.name, place.description, place.category, criteria, reasons
+    )
     reasons = _ensure_reasons(reasons, "place")
     return DecisionCandidate(
         option_id=place.id,
@@ -150,6 +160,9 @@ def evaluate_place(place: Place, criteria: DecisionCriteria) -> DecisionCandidat
             desc_matched=desc_matched,
             area_matched=area_matched,
             exp_matched=exp_matched,
+            req_exact=req_exact,
+            req_related=req_related,
+            meal_align_delta=meal_align_delta,
         ),
         reasons=tuple(reasons),
         category=place.category,
@@ -227,6 +240,12 @@ def evaluate_activity(activity: Activity, criteria: DecisionCriteria) -> Decisio
     exp_matched = _assess_experience_requirements(
         activity.name, activity.description, activity.category, activity.address, activity.location, criteria.experience_requirements, reasons
     )
+    req_exact, req_related = _assess_requested_places(
+        activity.name, criteria.requested_places, reasons
+    )
+    meal_align_delta = _assess_meal_period_alignment(
+        activity.name, activity.description, activity.category, criteria, reasons
+    )
     reasons = _ensure_reasons(reasons, "activity")
     return DecisionCandidate(
         option_id=activity.id,
@@ -245,6 +264,9 @@ def evaluate_activity(activity: Activity, criteria: DecisionCriteria) -> Decisio
             desc_matched=desc_matched,
             area_matched=area_matched,
             exp_matched=exp_matched,
+            req_exact=req_exact,
+            req_related=req_related,
+            meal_align_delta=meal_align_delta,
         ),
         reasons=tuple(reasons),
         category=activity.category,
@@ -253,6 +275,7 @@ def evaluate_activity(activity: Activity, criteria: DecisionCriteria) -> Decisio
         location=activity.location,
         source=activity.source,
         address=activity.address,
+        opening_hours=act_hours,
         freshness=activity.freshness,
         verified_at=activity.verified_at,
         source_url=activity.source_url,
@@ -481,7 +504,12 @@ def _assess_opening_hours(
     )
 
     window_matched = False
-    if accommodate is False and criteria.end_time:
+    allow_window_fallback = not (
+        criteria.time_confidence == "exact"
+        and criteria.start_time is not None
+        and "-" not in (criteria.time_window or "")
+    )
+    if accommodate is False and criteria.end_time and allow_window_fallback:
         window_accommodate = sched.can_accommodate_window(
             criteria.day_of_week,
             criteria.start_time,
@@ -618,6 +646,98 @@ def _assess_experience_requirements(
     return matched
 
 
+def _assess_requested_places(
+    name: str,
+    requested_places: tuple[str, ...],
+    reasons: list[DecisionReason],
+) -> tuple[bool, bool]:
+    if not requested_places:
+        return False, False
+    name_clean = name.strip().casefold()
+    for req in requested_places:
+        req_clean = req.strip().casefold()
+        if not req_clean:
+            continue
+        if name_clean == req_clean:
+            reasons.append(
+                DecisionReason(
+                    ReasonType.REQUIREMENT,
+                    ReasonOutcome.SUPPORTED,
+                    f"Matches your specific request for {req}",
+                )
+            )
+            return True, False
+        if req_clean in name_clean or name_clean in req_clean:
+            reasons.append(
+                DecisionReason(
+                    ReasonType.REQUIREMENT,
+                    ReasonOutcome.SUPPORTED,
+                    f"Related to your request for {req}",
+                )
+            )
+            return False, True
+    return False, False
+
+
+def _assess_meal_period_alignment(
+    name: str,
+    description: str,
+    category: InformationCategory,
+    criteria: DecisionCriteria,
+    reasons: list[DecisionReason],
+) -> int:
+    """Align evening/dinner dining candidates away from morning brunch/coffee items."""
+    if category is not InformationCategory.FOOD:
+        return 0
+    wants_coffee_or_brunch = any(
+        d.casefold() in {"coffee", "brunch", "breakfast", "cafe"}
+        for d in criteria.semantic_descriptors
+    )
+    if wants_coffee_or_brunch:
+        return 0
+
+    start_h: int | None = None
+    if criteria.start_time and ":" in criteria.start_time:
+        try:
+            start_h = int(criteria.start_time.split(":")[0])
+        except ValueError:
+            start_h = None
+
+    tw = (criteria.time_window or "").casefold()
+    is_evening_signal = (
+        tw in {"evening", "night", "after_work", "afternoon_and_evening"}
+        or tw.startswith("evening")
+        or (start_h is not None and start_h >= 17)
+        or criteria.priority_note == "spend_most_on_dinner"
+    )
+    if not is_evening_signal:
+        return 0
+
+    text = f"{name} {description}".casefold()
+    is_evening_dining = bool(
+        re.search(
+            r"\b(?:dinner|bistro|restaurant|taverna|brasserie|trattoria|seafood|tapas|meze|courtyard|wine bar|gastropub|cocktails|fine dining)\b",
+            text,
+        )
+    )
+    is_morning_coffee_only = bool(
+        re.search(r"\b(?:brunch|breakfast|roastery|espresso|coffee|caffeine)\b", text)
+    ) and not is_evening_dining
+
+    if is_morning_coffee_only:
+        return -MORNING_BRUNCH_PENALTY
+    if is_evening_dining:
+        reasons.append(
+            DecisionReason(
+                ReasonType.TIME_WINDOW,
+                ReasonOutcome.SUPPORTED,
+                "Suited for evening dining",
+            )
+        )
+        return EVENING_DINING_BONUS
+    return 0
+
+
 def _score(
     criteria: DecisionCriteria,
     category: InformationCategory,
@@ -630,6 +750,9 @@ def _score(
     desc_matched: int = 0,
     area_matched: bool = False,
     exp_matched: int = 0,
+    req_exact: bool = False,
+    req_related: bool = False,
+    meal_align_delta: int = 0,
 ) -> int:
     score = 0
     if criteria.category is not None and category is criteria.category:
@@ -665,7 +788,12 @@ def _score(
         score += desc_matched * SEMANTIC_MATCH_SCORE
     if exp_matched > 0:
         score += exp_matched * EXPERIENCE_MATCH_SCORE
-    return score
+    if req_exact:
+        score += REQUESTED_PLACE_EXACT_SCORE
+    elif req_related:
+        score += REQUESTED_PLACE_RELATED_SCORE
+    score += meal_align_delta
+    return max(0, score)
 
 
 def _assess_exclusions(
@@ -1012,6 +1140,43 @@ def _generate_trade_off_summary(
     top_candidates = eligible[:3]
     notes: list[str] = []
 
+    # 0. Explicit named venue disqualification notice
+    if criteria.requested_places:
+        for req_place in criteria.requested_places:
+            req_clean = req_place.strip().casefold()
+            matched_cand = next(
+                (c for c in candidates if c.name.strip().casefold() == req_clean),
+                None,
+            ) or next(
+                (c for c in candidates if req_clean in c.name.strip().casefold()),
+                None,
+            )
+            if matched_cand is not None and not matched_cand.is_eligible:
+                violations = [r for r in matched_cand.reasons if r.outcome is ReasonOutcome.VIOLATED]
+                budget_viol = next((r for r in violations if r.type is ReasonType.BUDGET), None)
+                hours_viol = next((r for r in violations if r.type is ReasonType.OPENING_HOURS), None)
+                loc_viol = next((r for r in violations if r.type is ReasonType.LOCATION), None)
+                if budget_viol is not None and matched_cand.cost is not None and criteria.maximum_cost is not None:
+                    notes.append(
+                        f"{matched_cand.name} (R{matched_cand.cost:.0f}) exceeds your R{criteria.maximum_cost:.0f} budget ceiling, "
+                        "so verified alternatives within budget were prioritised."
+                    )
+                elif hours_viol is not None:
+                    notes.append(
+                        f"{matched_cand.name} is unavailable at your requested time ({hours_viol.message.rstrip('.')}), "
+                        "so open alternatives were prioritised."
+                    )
+                elif loc_viol is not None:
+                    notes.append(
+                        f"{matched_cand.name} falls outside your requested area ({loc_viol.message.rstrip('.')}), "
+                        "so options in your requested neighbourhood were prioritised."
+                    )
+                elif violations:
+                    notes.append(
+                        f"{matched_cand.name} could not be included ({violations[0].message.rstrip('.')}), "
+                        "so compatible alternatives were prioritised."
+                    )
+
     # 1. Budget vs Upscale/Fancy trade-off
     has_fancy_requested = (
         any(d.casefold() in {"fancy", "fine dining", "upscale", "luxury"} for d in criteria.semantic_descriptors)
@@ -1055,7 +1220,7 @@ def _generate_trade_off_summary(
                     and req.label.lower() in r.message.lower()
                     for r in c.reasons
                 )
-                for c in top_candidates
+                for c in eligible
             )
             if not supported:
                 unverified_exp.append(req.label.lower())
@@ -1086,8 +1251,9 @@ def _generate_trade_off_summary(
                 unverified.append(desc)
         if unverified:
             desc_str = ", ".join(f"'{d}'" for d in unverified)
+            loc_label = criteria.location.strip() if criteria.location and criteria.location.strip() else "Cape Town"
             notes.append(
-                f"Public registry listings do not currently verify {desc_str} decor/ambiance; recommendations were prioritized for quality and constraints in Cape Town."
+                f"Public registry listings do not currently verify {desc_str} decor/ambiance; recommendations were prioritized for quality and constraints in {loc_label}."
             )
 
     # 4. Deadline / timing trade-off note

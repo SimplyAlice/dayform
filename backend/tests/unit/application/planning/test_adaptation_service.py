@@ -333,3 +333,362 @@ async def test_propose_adaptation_scenario_g_impossible_window_scales_down(
     assert adaptation.diffs[2].action is ItemAction.REMOVED
     assert adaptation.is_feasible is True
     assert adaptation.feasibility_note is not None
+
+
+@pytest.mark.asyncio
+async def test_build_items_from_options_and_propose_adaptation_on_draft_plan(
+    mock_planning_service, mock_decision_service, mock_info_service
+) -> None:
+    from datetime import UTC
+
+    from app.infrastructure.planning.openstreetmap_provider import PLACES_CATALOG
+
+    plan_id = uuid4()
+    user_id = uuid4()
+    place = PLACES_CATALOG[0]
+    draft_plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="Draft day out",
+        context=PlanningContext(plan_id=plan_id, location="Cape Town", start_time=datetime(2026, 9, 26, 9, 0, tzinfo=UTC)),
+        items=[],
+    )
+    mock_planning_service.get_plan.return_value = draft_plan
+    mock_info_service.get_place = AsyncMock(return_value=place)
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(), source="fixture", is_live=False, attribution=None, freshness="fixture"
+    )
+
+    service = PlanAdaptationService(mock_planning_service, mock_decision_service, mock_info_service)
+    override_items = await service.build_items_from_options(
+        user_id,
+        plan_id,
+        [(place.id, CandidateType.PLACE, 0, datetime(2026, 9, 26, 9, 0, tzinfo=UTC), None)],
+    )
+    assert len(override_items) == 1
+    assert override_items[0].name == place.name
+
+    adaptation = await service.propose_adaptation(
+        user_id,
+        plan_id,
+        f"Remove {place.name}",
+        override_items=override_items,
+    )
+    assert ChangeType.VENUE_INVALIDATED in adaptation.changes_detected
+    assert adaptation.diffs[0].action is ItemAction.REMOVED
+
+
+@pytest.mark.asyncio
+async def test_no_alcohol_and_nothing_too_fancy_invalidate_and_filter_candidates(
+    mock_planning_service, mock_decision_service, mock_info_service
+) -> None:
+    plan_id = uuid4()
+    user_id = uuid4()
+
+    gin_bar = PlanItem(
+        plan_id=plan_id,
+        name="The Gin Bar",
+        item_type=PlanItemType.FOOD,
+        start_time=datetime(2026, 9, 26, 19, 0),
+        end_time=datetime(2026, 9, 26, 20, 30),
+        estimated_cost=Decimal("220"),
+        location="64A Wale St, City Bowl, Cape Town",
+        position=0,
+    )
+    upscale_spot = PlanItem(
+        plan_id=plan_id,
+        name="FYRE Tasting Dining",
+        description="Upscale tasting menu",
+        item_type=PlanItemType.FOOD,
+        start_time=datetime(2026, 9, 26, 20, 45),
+        end_time=datetime(2026, 9, 26, 22, 15),
+        estimated_cost=Decimal("650"),
+        location="Gardens, Cape Town",
+        position=1,
+    )
+    plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="Evening out",
+        context=PlanningContext(plan_id=plan_id, location="Cape Town", start_time=datetime(2026, 9, 26, 19, 0)),
+        items=[gin_bar, upscale_spot],
+    )
+    mock_planning_service.get_plan.return_value = plan
+
+    default_reason = (
+        DecisionReason(
+            type=ReasonType.PREFERENCE,
+            outcome=ReasonOutcome.SUPPORTED,
+            message="Verified option in Cape Town",
+        ),
+    )
+    another_bar = DecisionCandidate(
+        option_id=uuid4(),
+        option_type=CandidateType.PLACE,
+        name="Outlaw Gin Bar",
+        is_eligible=True,
+        score=95,
+        reasons=default_reason,
+        category=InformationCategory.FOOD,
+        cost=Decimal("180"),
+        duration_minutes=90,
+        location="Cape Town",
+        address="Bree St, City Bowl, Cape Town",
+    )
+    cafe_replacement = DecisionCandidate(
+        option_id=uuid4(),
+        option_type=CandidateType.PLACE,
+        name="Kloof Street Bistro",
+        is_eligible=True,
+        score=85,
+        reasons=default_reason,
+        category=InformationCategory.FOOD,
+        cost=Decimal("190"),
+        duration_minutes=90,
+        location="Cape Town",
+        address="Kloof St, Gardens, Cape Town",
+    )
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(another_bar, cafe_replacement),
+        source="fixture",
+        is_live=False,
+        attribution=None,
+        freshness="fixture",
+    )
+
+    service = PlanAdaptationService(mock_planning_service, mock_decision_service, mock_info_service)
+    no_alc = await service.propose_adaptation(user_id, plan_id, "no alcohol")
+    assert ChangeType.EXCLUSION_ADDED in no_alc.changes_detected
+    assert no_alc.diffs[0].action is ItemAction.REPLACED
+    assert no_alc.diffs[0].new_name == "Kloof Street Bistro"  # Outlaw Gin Bar was filtered out
+
+    fancy_candidate = DecisionCandidate(
+        option_id=uuid4(),
+        option_type=CandidateType.PLACE,
+        name="La Colombe Fine Dining",
+        is_eligible=True,
+        score=100,
+        reasons=default_reason,
+        category=InformationCategory.FOOD,
+        cost=Decimal("900"),
+        duration_minutes=120,
+        location="Cape Town",
+        address="Silvermist Wine Estate, Cape Town",
+    )
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(fancy_candidate, cafe_replacement),
+        source="fixture",
+        is_live=False,
+        attribution=None,
+        freshness="fixture",
+    )
+    not_fancy = await service.propose_adaptation(user_id, plan_id, "nothing too fancy")
+    assert ChangeType.EXCLUSION_ADDED in not_fancy.changes_detected
+    assert not_fancy.diffs[0].action is ItemAction.KEPT
+    assert not_fancy.diffs[1].action is ItemAction.REPLACED
+    assert not_fancy.diffs[1].original_name == "FYRE Tasting Dining"
+    assert not_fancy.diffs[1].new_name == "Kloof Street Bistro"  # >= R400 fine dining filtered out
+
+
+@pytest.mark.asyncio
+async def test_multi_word_removal_excludes_removed_venue_from_replacement_pool(
+    mock_planning_service, mock_decision_service, mock_info_service
+) -> None:
+    plan_id = uuid4()
+    user_id = uuid4()
+
+    museum = PlanItem(
+        plan_id=plan_id,
+        name="District Six Museum",
+        item_type=PlanItemType.ACTIVITY,
+        start_time=datetime(2026, 9, 26, 11, 0),
+        end_time=datetime(2026, 9, 26, 12, 30),
+        estimated_cost=Decimal("60"),
+        location="25A Buitenkant St, Zonnebloem, Cape Town",
+        position=0,
+    )
+    plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="History morning",
+        context=PlanningContext(plan_id=plan_id, location="Cape Town", start_time=datetime(2026, 9, 26, 11, 0)),
+        items=[museum],
+    )
+    mock_planning_service.get_plan.return_value = plan
+
+    # Even if District Six Museum is the only eligible culture candidate returned, it must not replace itself.
+    same_candidate = DecisionCandidate(
+        option_id=uuid4(),
+        option_type=CandidateType.PLACE,
+        name="District Six Museum",
+        is_eligible=True,
+        score=100,
+        reasons=(
+            DecisionReason(
+                type=ReasonType.PREFERENCE,
+                outcome=ReasonOutcome.SUPPORTED,
+                message="Verified venue in Cape Town",
+            ),
+        ),
+        category=InformationCategory.CULTURE,
+        cost=Decimal("60"),
+        duration_minutes=90,
+        location="Cape Town",
+        address="25A Buitenkant St, Zonnebloem, Cape Town",
+    )
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(same_candidate,),
+        source="fixture",
+        is_live=False,
+        attribution=None,
+        freshness="fixture",
+    )
+
+    service = PlanAdaptationService(mock_planning_service, mock_decision_service, mock_info_service)
+    adaptation = await service.propose_adaptation(user_id, plan_id, "Remove District Six Museum")
+
+    assert ChangeType.VENUE_INVALIDATED in adaptation.changes_detected
+    assert adaptation.diffs[0].action is ItemAction.REMOVED
+    assert all(i.name != "District Six Museum" for i in adaptation.adapted_items)
+
+
+@pytest.mark.asyncio
+async def test_widen_area_negative_venue_and_location_shift(
+    mock_planning_service, mock_decision_service, mock_info_service
+) -> None:
+    plan_id = uuid4()
+    user_id = uuid4()
+
+    gardens_stop = PlanItem(
+        plan_id=plan_id,
+        name="Kloof Street House",
+        item_type=PlanItemType.FOOD,
+        start_time=datetime(2026, 9, 26, 12, 0),
+        end_time=datetime(2026, 9, 26, 13, 30),
+        estimated_cost=Decimal("320"),
+        location="30 Kloof St, Gardens, Cape Town",
+        position=0,
+    )
+    plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="Lunch in Gardens",
+        context=PlanningContext(plan_id=plan_id, location="Gardens", start_time=datetime(2026, 9, 26, 12, 0)),
+        constraints=[
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="area:Gardens"),
+        ],
+        items=[gardens_stop],
+    )
+    mock_planning_service.get_plan.return_value = plan
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(), source="fixture", is_live=False, attribution=None, freshness="fixture"
+    )
+
+    service = PlanAdaptationService(mock_planning_service, mock_decision_service, mock_info_service)
+
+    widened_ctx, widened_constraints, widened_changes, _ = service._detect_changes(plan, "widen the area")
+    assert ChangeType.LOCATION_CHANGED in widened_changes
+    assert widened_ctx.location == "Cape Town"
+    assert not any(c.value.startswith("area:") for c in widened_constraints)
+
+    neg_ctx, _, neg_changes, neg_details = service._detect_changes(plan, "don't want to go to Kirstenbosch")
+    assert ChangeType.VENUE_INVALIDATED in neg_changes
+    assert neg_details["closed_venue_name"] == "kirstenbosch"
+    assert ChangeType.LOCATION_CHANGED not in neg_changes
+    assert neg_ctx.location == "Gardens"
+
+    sp_adaptation = await service.propose_adaptation(user_id, plan_id, "Actually let's do Sea Point")
+    assert ChangeType.LOCATION_CHANGED in sp_adaptation.changes_detected
+    assert sp_adaptation.updated_context is not None
+    assert sp_adaptation.updated_context.location == "Sea Point"
+    assert sp_adaptation.diffs[0].action is ItemAction.REMOVED
+    assert "Outside target location" in sp_adaptation.diffs[0].reason
+
+
+@pytest.mark.asyncio
+async def test_utc_aware_plan_keeps_unaffected_stop_as_kept_and_applies_budget_title(
+    mock_planning_service, mock_decision_service, mock_info_service
+) -> None:
+    from datetime import UTC
+
+    plan_id = uuid4()
+    user_id = uuid4()
+
+    # 09:00 UTC == 11:00 SAST in Cape Town.
+    item_indoor = PlanItem(
+        plan_id=plan_id,
+        name="Truth Coffee",
+        item_type=PlanItemType.FOOD,
+        start_time=datetime(2026, 9, 26, 9, 0, tzinfo=UTC),
+        end_time=datetime(2026, 9, 26, 10, 0, tzinfo=UTC),
+        estimated_cost=Decimal("150"),
+        location="36 Buitenkant St, City Bowl, Cape Town",
+        position=0,
+    )
+    item_outdoor = PlanItem(
+        plan_id=plan_id,
+        name="Kirstenbosch Botanical Garden",
+        item_type=PlanItemType.ACTIVITY,
+        start_time=datetime(2026, 9, 26, 10, 15, tzinfo=UTC),
+        end_time=datetime(2026, 9, 26, 11, 45, tzinfo=UTC),
+        estimated_cost=Decimal("220"),
+        location="Rhodes Dr, Newlands, Cape Town",
+        position=1,
+    )
+    plan = Plan(
+        id=plan_id,
+        user_id=user_id,
+        intention="Coffee and walk",
+        title="Cape Town Day Out · ~R600",
+        context=PlanningContext(plan_id=plan_id, location="Cape Town", start_time=datetime(2026, 9, 26, 9, 0, tzinfo=UTC)),
+        constraints=[
+            Constraint(plan_id=plan_id, type=ConstraintType.BUDGET_MAX, value="R600", numeric_value=Decimal("600")),
+            Constraint(plan_id=plan_id, type=ConstraintType.REQUIREMENT, value="start_time:11:00"),
+        ],
+        items=[item_indoor, item_outdoor],
+    )
+    mock_planning_service.get_plan.return_value = plan
+
+    cheaper_indoor = DecisionCandidate(
+        option_id=uuid4(),
+        option_type=CandidateType.ACTIVITY,
+        name="District Six Museum",
+        is_eligible=True,
+        score=95,
+        reasons=(
+            DecisionReason(
+                type=ReasonType.PREFERENCE,
+                outcome=ReasonOutcome.SUPPORTED,
+                message="Verified venue in Cape Town",
+            ),
+        ),
+        category=InformationCategory.CULTURE,
+        cost=Decimal("60"),
+        duration_minutes=90,
+        location="Cape Town",
+        address="25A Buitenkant St, City Bowl, Cape Town",
+    )
+    mock_decision_service.recommend.return_value = DecisionResult(
+        candidates=(cheaper_indoor,),
+        source="fixture",
+        is_live=False,
+        attribution=None,
+        freshness="fixture",
+    )
+
+    service = PlanAdaptationService(mock_planning_service, mock_decision_service, mock_info_service)
+    adaptation = await service.propose_adaptation(user_id, plan_id, "no outdoors")
+
+    assert adaptation.diffs[0].action is ItemAction.KEPT
+    assert adaptation.adapted_items[0].start_time.strftime("%H:%M") == "11:00"
+    assert adaptation.diffs[1].action is ItemAction.REPLACED
+
+    budget_adapt = await service.propose_adaptation(user_id, plan_id, "Keep it under R300")
+    mock_planning_service._repository.update.return_value = plan
+    applied = await service.apply_adaptation(user_id, plan_id, budget_adapt)
+
+    budget_c = next(c for c in applied.constraints if c.type is ConstraintType.BUDGET_MAX)
+    assert budget_c.numeric_value == Decimal("300")
+    assert "R210" in (applied.title or "") or "R300" in (applied.title or "")
+    assert applied.context is not None and applied.context.start_time is not None
+

@@ -311,3 +311,87 @@ async def test_build_plan_understanding_read_temporal() -> None:
     assert u_read.end_time == "19:00"
     assert u_read.duration_limit_minutes == 180
     assert u_read.date_spec == "Saturday"
+
+
+@pytest.mark.asyncio
+async def test_create_plan_from_understanding_scales_per_person_budget_and_stores_marker() -> None:
+    from app.domain.entities.planning.constraints import BudgetConstraint, BudgetStyle
+    from app.domain.entities.planning.understanding import BudgetKind
+
+    repository = FakePlanRepository()
+    service = PlanningService(repository)
+    user_id = uuid4()
+
+    understanding = PlanningUnderstanding(
+        raw_request="Dinner with a friend, R300 each",
+        goal="Dinner with a friend",
+        occasion="friends",
+        people_count=2,
+        location="Cape Town",
+        budget_amount=Decimal("300"),
+        budget_kind=BudgetKind.APPROXIMATE,
+        budget_model=BudgetConstraint(
+            amount=Decimal("300"),
+            style=BudgetStyle.PER_PERSON,
+            per_person=True,
+        ),
+    )
+
+    plan = await service.create_plan_from_understanding(user_id, understanding)
+
+    budget_c = next(c for c in plan.constraints if c.type is ConstraintType.BUDGET_MAX)
+    assert budget_c.numeric_value == Decimal("600")
+    assert budget_c.value == "R600"
+    assert any(c.type is ConstraintType.PREFERENCE and c.value == "budget_per_person" for c in plan.constraints)
+    assert "~R600" in (plan.title or "")
+
+
+def test_resolve_iso_datetime_uses_cape_town_calendar_date_for_today_and_tomorrow(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    import app.application.planning.planning_service as planning_service_mod
+
+    class _FixedMidnightDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 22:30 UTC on 2026-11-14 is already 00:30 SAST on 2026-11-15 in Cape Town.
+            base = datetime(2026, 11, 14, 22, 30, tzinfo=UTC)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(planning_service_mod, "datetime", _FixedMidnightDateTime)
+
+    today_dt = planning_service_mod._resolve_iso_datetime("Today", "18:00")
+    tomorrow_dt = planning_service_mod._resolve_iso_datetime("Tomorrow", "18:00")
+
+    assert today_dt == _FixedMidnightDateTime(2026, 11, 15, 18, 0)
+    assert tomorrow_dt == _FixedMidnightDateTime(2026, 11, 16, 18, 0)
+
+
+@pytest.mark.asyncio
+async def test_modify_plan_exact_start_time_sets_exact_confidence_and_preserves_origin() -> None:
+    repository = FakePlanRepository()
+    service = PlanningService(repository)
+    user_id = uuid4()
+
+    understanding = PlanningUnderstanding(
+        raw_request="Coffee in Gardens starting from Observatory",
+        goal="Coffee in Gardens",
+        date_spec="Saturday",
+        start_time="11:00",
+        time_confidence="approximate",
+        location="Gardens",
+        origin="Observatory",
+    )
+    plan = await service.create_plan_from_understanding(user_id, understanding)
+
+    modified = await service.modify_plan(user_id, plan.id, "start at 13:00")
+    c_vals = {c.value for c in modified.constraints}
+
+    assert modified.context is not None
+    assert modified.context.origin == "Observatory"
+    assert modified.context.start_time is not None
+    assert modified.context.start_time.hour == 13
+    assert "start_time:13:00" in c_vals
+    assert "time_confidence:exact" in c_vals
+    assert "time_confidence:approximate" not in c_vals
+

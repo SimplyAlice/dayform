@@ -146,6 +146,12 @@ LANDMARK_AREAS = frozenset(
     }
 )
 
+STREET_ALIASES: dict[str, tuple[str, ...]] = {
+    "kloof street": ("kloof street", "kloof st"),
+    "bree street": ("bree street", "bree st"),
+    "long street": ("long street", "long st"),
+}
+
 _ARTICLE = re.compile(r"^(?:the|a|an)\s+")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 
@@ -170,6 +176,9 @@ def resolve_area_scope(area: str | None) -> AreaScope | None:
     named = NAMED_AREAS.get(clean)
     if named is not None:
         return named
+    street = STREET_ALIASES.get(clean)
+    if street is not None:
+        return AreaScope(label=area.strip(), localities=street)
     if len(_words(clean)) == 0:
         return None
     return AreaScope(label=area.strip(), localities=(clean,))
@@ -241,6 +250,9 @@ def classify_in_area(
                 return AreaVerdict(
                     AreaStatus.MATCH, f"'{name}' matches requested destination '{scope.label}'"
                 )
+
+    if scope.label.casefold() in STREET_ALIASES and address and _locality_in_scope(address, scope):
+        return AreaVerdict(AreaStatus.MATCH, f"Located on {scope.label}")
 
     # Locality first: it is the venue's own statement about where it is.
     from app.infrastructure.mobility.geo import resolve_locality

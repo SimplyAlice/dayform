@@ -22,6 +22,7 @@ from app.domain.entities.planning.information import InformationCategory
 from app.domain.entities.planning.plan import Plan
 from app.domain.entities.planning.plan_item import PlanItem
 from app.domain.entities.planning.plan_item_conversion import candidate_to_plan_item
+from app.domain.entities.planning.temporal import to_cape_town
 
 
 class PlanSelectionService:
@@ -96,6 +97,7 @@ def criteria_from_plan(plan: Plan) -> DecisionCriteria:
         preferences=_preferences_from_constraints(plan.constraints),
         exclusions=_exclusions_from_constraints(plan.constraints),
         experience_requirements=_experience_requirements_from_constraints(plan.constraints),
+        requested_places=_requested_places_from_constraints(plan.constraints),
         semantic_descriptors=_semantic_descriptors_from_constraints(plan.constraints),
         setting_preference=_setting_preference_from_constraints(plan.constraints),
         weather_context=_weather_context_from_constraints(plan.constraints),
@@ -104,6 +106,7 @@ def criteria_from_plan(plan: Plan) -> DecisionCriteria:
         end_time=_end_time_from_constraints(plan),
         deadline=_deadline_from_constraints(plan),
         time_window=_time_window_from_constraints(plan),
+        time_confidence=_time_confidence_from_constraints(plan.constraints),
         duration_limit_minutes=_duration_limit_from_constraints(plan),
         stretch_amount=_stretch_amount_from_constraints(plan),
         priority_note=_priority_note_from_constraints(plan),
@@ -115,7 +118,7 @@ def _day_of_week_from_constraints(plan: Plan) -> str | None:
         if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("date:"):
             return constraint.value.split(":", 1)[1]
     if plan.context and plan.context.start_time:
-        return plan.context.start_time.strftime("%A")
+        return to_cape_town(plan.context.start_time).strftime("%A")
     return None
 
 
@@ -124,7 +127,7 @@ def _start_time_from_constraints(plan: Plan) -> str | None:
         if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("start_time:"):
             return constraint.value.split(":", 1)[1]
     if plan.context and plan.context.start_time:
-        return plan.context.start_time.strftime("%H:%M")
+        return to_cape_town(plan.context.start_time).strftime("%H:%M")
     return None
 
 
@@ -133,7 +136,7 @@ def _end_time_from_constraints(plan: Plan) -> str | None:
         if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("end_time:"):
             return constraint.value.split(":", 1)[1]
     if plan.context and plan.context.end_time:
-        return plan.context.end_time.strftime("%H:%M")
+        return to_cape_town(plan.context.end_time).strftime("%H:%M")
     return None
 
 
@@ -165,6 +168,13 @@ def _time_window_from_constraints(plan: Plan) -> str | None:
     return None
 
 
+def _time_confidence_from_constraints(constraints: list[Constraint]) -> str | None:
+    for constraint in constraints:
+        if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("time_confidence:"):
+            return constraint.value.split(":", 1)[1]
+    return None
+
+
 def _duration_limit_from_constraints(plan: Plan) -> int | None:
     for constraint in plan.constraints:
         if constraint.type is ConstraintType.TIME_MAX:
@@ -186,8 +196,13 @@ def _occasion_from_constraints(constraints: list[Constraint]) -> str | None:
 def _preferences_from_constraints(constraints: list[Constraint]) -> tuple[str, ...]:
     prefs: list[str] = []
     for constraint in constraints:
-        if constraint.type is ConstraintType.PREFERENCE and not constraint.value.startswith("occasion:"):
-            prefs.append(constraint.value)
+        if constraint.type is not ConstraintType.PREFERENCE:
+            continue
+        if constraint.value.startswith(("occasion:", "descriptor:", "budget_priority:")):
+            continue
+        if constraint.value == "budget_per_person":
+            continue
+        prefs.append(constraint.value)
     return tuple(prefs)
 
 
@@ -205,6 +220,14 @@ def _experience_requirements_from_constraints(constraints: list[Constraint]) -> 
         if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("requirement:"):
             reqs.append(constraint.value.split(":", 1)[1])
     return tuple(reqs)
+
+
+def _requested_places_from_constraints(constraints: list[Constraint]) -> tuple[str, ...]:
+    places: list[str] = []
+    for constraint in constraints:
+        if constraint.type is ConstraintType.REQUIREMENT and constraint.value.startswith("requested_place:"):
+            places.append(constraint.value.split(":", 1)[1])
+    return tuple(places)
 
 
 def _semantic_descriptors_from_constraints(constraints: list[Constraint]) -> tuple[str, ...]:

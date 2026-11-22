@@ -20,12 +20,15 @@ import {
   applyPlanAdaptation,
   updatePlan,
 } from './api/planning';
+import type { CreatePlanFromIntentOptions } from './api/planning';
 import { toUserFriendlyErrorMessage, warmupBackendSession } from './api/client';
 import {
   buildProposedItinerary,
   getCategoryIcon,
   buildItemSubtitle,
   parseCandidateCost,
+  formatCapeTownClock,
+  toCapeTownIsoTimestamp,
 } from './utils/itineraryBuilder';
 import type { ProposedItinerary, ProposedItineraryItem } from './utils/itineraryBuilder';
 import {
@@ -33,7 +36,13 @@ import {
   loadPersistedWorkspaceState,
   savePersistedWorkspaceState,
 } from './utils/persistedState';
-import type { DecisionCandidateRead, InformationCategory, PlanRead, PlanAdaptationRead } from './types/planning';
+import type {
+  DecisionCandidateRead,
+  InformationCategory,
+  PlanRead,
+  PlanAdaptationRead,
+  SelectOptionRequest,
+} from './types/planning';
 import { IconAlertCircle, IconX, IconArrowLeft, IconPlus } from './components/Icons';
 // The Dayform visual system layers on top of the original stylesheet: the
 // shared language first, then the M18 surfaces that use it.
@@ -58,6 +67,7 @@ export const App: React.FC = () => {
     origin?: string;
     startTime?: string;
     transportPreference?: string;
+    options?: CreatePlanFromIntentOptions;
   } | null>(null);
 
   useEffect(() => {
@@ -129,6 +139,7 @@ export const App: React.FC = () => {
   const [isAdaptationReview, setIsAdaptationReview] = useState(false);
   const [proposedAdaptation, setProposedAdaptation] = useState<PlanAdaptationRead | null>(null);
   const [lastTweakText, setLastTweakText] = useState('');
+  const [lastDraftProposedItems, setLastDraftProposedItems] = useState<SelectOptionRequest[] | undefined>(undefined);
   const [previousItinerary, setPreviousItinerary] = useState<ProposedItinerary | null>(null);
 
   const [isPlanning, setIsPlanning] = useState(false);
@@ -202,7 +213,8 @@ export const App: React.FC = () => {
     intent: string,
     origin?: string,
     startTime?: string,
-    transportPreference?: string
+    transportPreference?: string,
+    options?: CreatePlanFromIntentOptions
   ) => {
     startPlanning();
     setErrorMessage(null);
@@ -210,7 +222,7 @@ export const App: React.FC = () => {
     setIsConfirmed(false);
     setProposedItinerary(null);
     setSubmittedIntent(intent);
-    setLastIntentRequest({ intent, origin, startTime, transportPreference });
+    setLastIntentRequest({ intent, origin, startTime, transportPreference, options });
     clearPersistedWorkspaceState();
     handleSwitchView('workspace');
 
@@ -220,7 +232,7 @@ export const App: React.FC = () => {
     let createdPlan: PlanRead | null = null;
     try {
       // 1. Create plan aggregate from intent (POST /api/v1/planning/requests)
-      createdPlan = await createPlanFromIntent(intent, origin, startTime, transportPreference);
+      createdPlan = await createPlanFromIntent(intent, origin, startTime, transportPreference, options);
       setCurrentPlan(createdPlan);
 
       // 2. Fetch tailored recommendations (GET /api/v1/planning/plans/{id}/recommendations)
@@ -302,7 +314,8 @@ export const App: React.FC = () => {
         lastIntentRequest.intent,
         lastIntentRequest.origin,
         lastIntentRequest.startTime,
-        lastIntentRequest.transportPreference
+        lastIntentRequest.transportPreference,
+        lastIntentRequest.options
       );
       return;
     }
@@ -322,10 +335,23 @@ export const App: React.FC = () => {
     setErrorMessage(null);
 
     try {
+      const baseDateOrIso = currentPlan.context?.start_time || new Date();
+      const draftItems: SelectOptionRequest[] | undefined =
+        (!currentPlan.items || currentPlan.items.length === 0) && proposedItinerary?.items?.length
+          ? proposedItinerary.items.map((item, idx) => ({
+              option_id: item.candidate.option_id,
+              option_type: item.candidate.option_type,
+              position: idx,
+              start_time: toCapeTownIsoTimestamp(baseDateOrIso, item.startTime),
+              end_time: toCapeTownIsoTimestamp(baseDateOrIso, item.endTime),
+            }))
+          : undefined;
+
       // 1. Propose adaptation with minimal change and diffs
-      const adaptation = await proposePlanAdaptation(currentPlan.id, tweakText);
+      const adaptation = await proposePlanAdaptation(currentPlan.id, tweakText, draftItems);
       setProposedAdaptation(adaptation);
       setLastTweakText(tweakText);
+      setLastDraftProposedItems(draftItems);
       setPreviousItinerary(proposedItinerary);
 
       // 2. Fetch fresh candidates in case new category/location options are needed
@@ -364,8 +390,8 @@ export const App: React.FC = () => {
           source: 'fixture',
         };
 
-        const itemStart = diff.new_start_time ? diff.new_start_time.substring(11, 16) : undefined;
-        const itemEnd = diff.new_end_time ? diff.new_end_time.substring(11, 16) : undefined;
+        const itemStart = formatCapeTownClock(diff.new_start_time) ?? undefined;
+        const itemEnd = formatCapeTownClock(diff.new_end_time) ?? undefined;
 
         adaptedItems.push({
           candidate: matchingCand,
@@ -382,16 +408,21 @@ export const App: React.FC = () => {
       }
 
       const budgetConstraint = currentPlan.constraints?.find((c) => c.type === 'budget_max');
-      const budgetMax = budgetConstraint?.numeric_value
+      const existingBudgetMax = budgetConstraint?.numeric_value
         ? parseFloat(String(budgetConstraint.numeric_value))
         : null;
+      const effectiveBudgetMax =
+        adaptation.updated_budget_max !== undefined && adaptation.updated_budget_max !== null
+          ? parseFloat(String(adaptation.updated_budget_max))
+          : existingBudgetMax;
+      const adaptedTotal = parseFloat(String(adaptation.new_total_cost || 0));
 
       const adaptedProposal: ProposedItinerary = {
         items: adaptedItems,
         alternatives: allRecs.filter((c) => !adaptedItems.some((ai) => ai.candidate.name.toLowerCase() === c.name.toLowerCase())),
-        estimatedTotal: parseFloat(String(adaptation.new_total_cost || 0)),
-        remainingBudget: budgetMax ? budgetMax - parseFloat(String(adaptation.new_total_cost || 0)) : null,
-        isOverBudget: budgetMax ? parseFloat(String(adaptation.new_total_cost || 0)) > budgetMax : false,
+        estimatedTotal: adaptedTotal,
+        remainingBudget: effectiveBudgetMax !== null ? effectiveBudgetMax - adaptedTotal : null,
+        isOverBudget: effectiveBudgetMax !== null ? adaptedTotal > effectiveBudgetMax : false,
         narrativeSubheading: adaptation.narrative_summary,
         adaptationSummary: adaptation.narrative_summary,
         isAdaptationProposal: true,
@@ -421,10 +452,15 @@ export const App: React.FC = () => {
     setErrorMessage(null);
 
     try {
-      const updatedPlan = await applyPlanAdaptation(currentPlan.id, lastTweakText);
+      const updatedPlan = await applyPlanAdaptation(
+        currentPlan.id,
+        lastTweakText,
+        lastDraftProposedItems
+      );
       setCurrentPlan(updatedPlan);
       setIsAdaptationReview(false);
       setProposedAdaptation(null);
+      setLastDraftProposedItems(undefined);
       setIsConfirmed(true);
       moveToScene(6, 100);
     } catch (err: unknown) {
@@ -443,6 +479,7 @@ export const App: React.FC = () => {
     }
     setIsAdaptationReview(false);
     setProposedAdaptation(null);
+    setLastDraftProposedItems(undefined);
     if (currentPlan && currentPlan.items.length > 0) {
       setIsConfirmed(true);
     }
@@ -568,6 +605,7 @@ export const App: React.FC = () => {
     setIsConfirmed(false);
     setIsAdaptationReview(false);
     setProposedAdaptation(null);
+    setLastDraftProposedItems(undefined);
     setErrorMessage(null);
     setSubmittedIntent('');
     setLastIntentRequest(null);
@@ -591,6 +629,22 @@ export const App: React.FC = () => {
   const budgetMax = budgetConstraint?.numeric_value
     ? parseFloat(String(budgetConstraint.numeric_value))
     : null;
+  const effectiveReviewBudgetMax =
+    isAdaptationReview &&
+    proposedAdaptation?.updated_budget_max !== undefined &&
+    proposedAdaptation?.updated_budget_max !== null
+      ? parseFloat(String(proposedAdaptation.updated_budget_max))
+      : budgetMax;
+  const effectiveReviewPlan =
+    currentPlan && isAdaptationReview && proposedAdaptation?.updated_location && currentPlan.context
+      ? {
+          ...currentPlan,
+          context: {
+            ...currentPlan.context,
+            location: proposedAdaptation.updated_location,
+          },
+        }
+      : currentPlan;
 
   const hasActivePlan = Boolean(currentPlan || isPlanning);
 
@@ -791,14 +845,14 @@ export const App: React.FC = () => {
             )}
 
             {/* Proposed Plan Stage */}
-            {!isPlanning && currentPlan && proposedItinerary && !isConfirmed && (
+            {!isPlanning && effectiveReviewPlan && proposedItinerary && !isConfirmed && (
               <div className="proposal-stage-container animate-fade-in">
                 <ProposedPlan
-                  key={`${currentPlan.id}-${currentPlan.updated_at || ''}-${proposedItinerary.estimatedTotal}-${isAdaptationReview ? 'review' : 'normal'}`}
-                  plan={currentPlan}
+                  key={`${effectiveReviewPlan.id}-${effectiveReviewPlan.updated_at || ''}-${proposedItinerary.estimatedTotal}-${isAdaptationReview ? 'review' : 'normal'}`}
+                  plan={effectiveReviewPlan}
                   initialItinerary={proposedItinerary}
                   allCandidates={candidates}
-                  budgetMax={budgetMax}
+                  budgetMax={effectiveReviewBudgetMax}
                   onConfirm={handleConfirmPlan}
                   isSaving={isSaving}
                   onModifyIntent={handleStartNew}

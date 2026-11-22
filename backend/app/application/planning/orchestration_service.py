@@ -27,7 +27,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Sequence
-from zoneinfo import ZoneInfo
 
 from app.application.planning.mobility_planning_service import (
     MobilityPlanningService,
@@ -48,6 +47,7 @@ from app.domain.entities.planning.areas import (
     resolve_area_scope,
 )
 from app.domain.entities.planning.constraint import ConstraintType
+from app.domain.entities.planning.information import InformationCategory
 from app.domain.entities.planning.plan import Plan
 from app.domain.entities.planning.requirements import (
     CandidateEvidence,
@@ -58,7 +58,7 @@ from app.domain.entities.planning.requirements import (
     evaluate_coverage,
     requirements_from_slugs,
 )
-from app.domain.entities.planning.temporal import parse_opening_hours
+from app.domain.entities.planning.temporal import CAPE_TOWN_TZ, parse_opening_hours, to_cape_town
 from app.domain.entities.planning.transition import ItineraryFeasibility, PlanTransition
 
 logger = logging.getLogger(__name__)
@@ -701,16 +701,12 @@ def _plan_deadline(plan: Plan) -> datetime | None:
             continue
         context = plan.context
         start = context.start_time if context else None
-        day = start.date() if start is not None else datetime.now().date()
+        day = to_cape_town(start).date() if start is not None else datetime.now(CAPE_TOWN_TZ).date()
         if start is not None and start.tzinfo is not None:
             # The user stated a wall-clock time ("finished by 15:30") while stored
             # instants are UTC. Convert the stated time into the same frame as the
             # plan's own start, or the comparison silently grants extra hours.
-            try:
-                local_tz = ZoneInfo("Africa/Johannesburg")
-            except Exception:
-                local_tz = datetime.now().astimezone().tzinfo
-            deadline = datetime.combine(day, time(hour=hour, minute=minute), tzinfo=local_tz)
+            deadline = datetime.combine(day, time(hour=hour, minute=minute), tzinfo=CAPE_TOWN_TZ)
             deadline = deadline.astimezone(start.tzinfo)
         else:
             deadline = datetime.combine(day, time(hour=hour, minute=minute))
@@ -733,6 +729,17 @@ def _requirements_from_plan(plan: Plan) -> tuple[IntentRequirement, ...]:
     return requirements_from_slugs(tuple(slugs))
 
 
+def _to_info_category(raw: str | InformationCategory | None) -> InformationCategory | None:
+    if raw is None:
+        return None
+    if isinstance(raw, InformationCategory):
+        return raw
+    try:
+        return InformationCategory(str(raw).strip().lower())
+    except ValueError:
+        return None
+
+
 def _coverage_for(
     requirements: tuple[IntentRequirement, ...], stops: Sequence[OrchestratedStop]
 ) -> IntentCoverage:
@@ -740,7 +747,16 @@ def _coverage_for(
     if not requirements:
         return IntentCoverage(items=())
     evidence = tuple(
-        (stop.name, CandidateEvidence(name=stop.name, description=stop.description, address=stop.address or "", location=stop.location))
+        (
+            stop.name,
+            CandidateEvidence(
+                name=stop.name,
+                category=_to_info_category(stop.category),
+                description=stop.description,
+                address=stop.address or "",
+                location=stop.location,
+            ),
+        )
         for stop in stops
     )
     return evaluate_coverage(requirements, evidence)
@@ -794,7 +810,7 @@ def _closed_at_scheduled_time(stop: OrchestratedStop) -> str | None:
     """
     if not stop.opening_hours or not stop.opening_hours.strip():
         return None
-    local_start = stop.start_time.astimezone()
+    local_start = to_cape_town(stop.start_time)
     schedule = parse_opening_hours(stop.opening_hours)
     open_enough = schedule.can_accommodate(
         local_start.strftime("%A"),
@@ -802,6 +818,17 @@ def _closed_at_scheduled_time(stop: OrchestratedStop) -> str | None:
         duration_minutes=stop.duration_minutes,
     )
     if open_enough is False:
+        open_at_arrival = schedule.can_accommodate(
+            local_start.strftime("%A"),
+            local_start.time(),
+            duration_minutes=None,
+        )
+        if open_at_arrival is not False:
+            local_end = local_start + timedelta(minutes=stop.duration_minutes)
+            return (
+                f"it closes before a visit from {local_start:%H:%M} to "
+                f"{local_end:%H:%M} can finish (hours: {stop.opening_hours})"
+            )
         return f"it is closed at {local_start:%H:%M} (hours: {stop.opening_hours})"
     return None
 
@@ -841,9 +868,9 @@ def _hard_blocker(
         finish = attempt.stops[-1].end_time if attempt.stops else None
         reason = "it would have finished after your limit"
         if deadline is not None:
-            reason += f" of {deadline:%H:%M}"
+            reason += f" of {to_cape_town(deadline):%H:%M}"
         if finish is not None:
-            reason += f" (it ends at {finish:%H:%M})"
+            reason += f" (it ends at {to_cape_town(finish):%H:%M})"
         # The final stop is what runs past the limit, so it is the one to drop.
         return "deadline", reason, (len(attempt.stops) - 1 if attempt.stops else None)
     if not feasibility.budget_respected:
@@ -990,10 +1017,9 @@ def _day_start(plan: Plan) -> datetime:
     With no stated start time this defaults to 11:00, the same allowance the
     adaptation service uses, and says so rather than pretending to know.
     """
-    from datetime import UTC
     from datetime import datetime as _dt
 
     context = plan.context
     if context and context.start_time:
         return context.start_time
-    return datetime.combine(_dt.now(UTC).date(), _dt.min.time()) + timedelta(minutes=11 * 60)
+    return datetime.combine(_dt.now(CAPE_TOWN_TZ).date(), _dt.min.time()) + timedelta(minutes=11 * 60)

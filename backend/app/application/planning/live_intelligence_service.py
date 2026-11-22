@@ -20,6 +20,7 @@ from app.domain.entities.planning.live_intelligence import (
 )
 from app.domain.entities.planning.plan import Plan
 from app.domain.entities.planning.plan_item import PlanItem
+from app.domain.entities.planning.temporal import to_cape_town
 from app.infrastructure.planning.live_venue_provider import LiveVenueStatusProvider
 from app.infrastructure.planning.live_weather_provider import LiveWeatherProvider
 
@@ -232,10 +233,15 @@ class LiveIntelligenceService:
         elif venue_status.closing_time:
             # Check for temporal conflict with scheduled stop
             closing_h, closing_m = map(int, venue_status.closing_time.split(":"))
-            scheduled_start_h = item.start_time.hour if item.start_time else 15
-            scheduled_end_h = item.end_time.hour if item.end_time else (scheduled_start_h + 1)
+            local_start = to_cape_town(item.start_time) if item.start_time else None
+            local_end = to_cape_town(item.end_time) if item.end_time else None
+            scheduled_start_h = local_start.hour if local_start else 15
+            scheduled_end_h = local_end.hour if local_end else (scheduled_start_h + 1)
 
-            if closing_h <= scheduled_start_h or (closing_h == scheduled_end_h and venue_status.closing_time < (item.end_time.strftime("%H:%M") if item.end_time else "16:00")):
+            if closing_h <= scheduled_start_h or (
+                closing_h == scheduled_end_h
+                and venue_status.closing_time < (local_end.strftime("%H:%M") if local_end else "16:00")
+            ):
                 signals.append(
                     LiveSignal(
                         source="venue_status_provider",

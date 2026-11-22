@@ -432,7 +432,9 @@ def test_opening_hours_are_checked_at_the_stops_own_scheduled_time() -> None:
     The venue opens 11:00-16:00. Checking every stop against the time the day
     begins would clear a stop that is not reached until 17:00.
     """
-    tomorrow = (datetime.now().astimezone() + timedelta(days=1)).replace(
+    from app.domain.entities.planning.temporal import CAPE_TOWN_TZ
+
+    tomorrow = (datetime.now(CAPE_TOWN_TZ) + timedelta(days=1)).replace(
         second=0, microsecond=0
     )
     late = _scheduled_stop("Late Stop", NEWLANDS, tomorrow.replace(hour=17, minute=0), "Daily 11:00-16:00")
@@ -445,6 +447,8 @@ def test_opening_hours_are_checked_at_the_stops_own_scheduled_time() -> None:
 
 
 def test_missing_opening_hours_is_not_treated_as_closed() -> None:
-    stop = _scheduled_stop("Unverified", NEWLANDS, datetime.now().astimezone(), None)
+    from app.domain.entities.planning.temporal import CAPE_TOWN_TZ
+
+    stop = _scheduled_stop("Unverified", NEWLANDS, datetime.now(CAPE_TOWN_TZ), None)
 
     assert _closed_at_scheduled_time(stop) is None
