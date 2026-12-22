@@ -20,14 +20,13 @@ from alembic.script import ScriptDirectory
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 
 from app.core.config import Settings, get_settings
 from app.infrastructure.cache.redis import get_redis_pool
 from app.infrastructure.db.session import get_engine
 
 router = APIRouter(tags=["health"])
-
-DB_READINESS_TIMEOUT_SECONDS = 3.5
 
 
 def _resolve_alembic_ini() -> Path:
@@ -87,20 +86,37 @@ async def health(settings: Annotated[Settings, Depends(get_settings)]) -> Health
     return HealthResponse(status="ok", service=settings.project_name, version=settings.version)
 
 
+def _is_missing_alembic_table_error(exc: Exception) -> bool:
+    """Return True when querying ``alembic_version`` fails because the table does not exist."""
+    if isinstance(exc, ProgrammingError):
+        return True
+    message = str(exc).lower()
+    return "alembic_version" in message and (
+        "does not exist" in message or "no such table" in message or "undefinedtable" in message
+    )
+
+
 async def _check_database_readiness() -> tuple[str, str | None, frozenset[str]]:
-    """Verify PostgreSQL connectivity and read all applied Alembic revisions."""
+    """Verify PostgreSQL connectivity and read all applied Alembic revisions.
+
+    Relies on the engine's ``pool_pre_ping=True`` for connection liveness on
+    checkout, avoiding a redundant ``SELECT 1`` round trip before reading
+    ``alembic_version``.
+    """
     engine = get_engine()
     async with engine.connect() as conn:
-        await conn.execute(text("SELECT 1"))
         try:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
+        except Exception as exc:
+            if not _is_missing_alembic_table_error(exc):
+                raise
+            applied_revisions = frozenset()
+            alembic_head = "unmigrated"
+        else:
             applied_revisions = frozenset(
                 str(rev).strip() for rev in result.scalars().all() if rev and str(rev).strip()
             )
             alembic_head = ", ".join(sorted(applied_revisions)) if applied_revisions else None
-        except Exception:
-            applied_revisions = frozenset()
-            alembic_head = "unmigrated"
     return "connected", alembic_head, applied_revisions
 
 
@@ -113,7 +129,7 @@ async def readiness(
     try:
         db_status, alembic_head, applied_revisions = await asyncio.wait_for(
             _check_database_readiness(),
-            timeout=DB_READINESS_TIMEOUT_SECONDS,
+            timeout=settings.db_readiness_timeout_seconds,
         )
     except TimeoutError:
         db_status = "error: TimeoutError"

@@ -21,6 +21,7 @@ Design notes
 
 from __future__ import annotations
 
+import re
 import ssl
 import urllib.parse
 from dataclasses import dataclass
@@ -33,6 +34,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _NEON_DOMAIN_SUFFIX = ".neon.tech"
 _NEON_POOLER_LABEL_SUFFIX = "-pooler"
 _LOCAL_DB_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "postgres"})
+_PRODUCTION_FORBIDDEN_LOCAL_DB_HOSTS = _LOCAL_DB_HOSTS | frozenset({"0.0.0.0"})
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+_OPTIONS_ENDPOINT_RE = re.compile(r"(?:^|\s|--)endpoint=([^\s]*)", re.IGNORECASE)
 
 _VALID_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
 _SSL_BOOLEAN_ALIASES: dict[str, str] = {
@@ -103,10 +107,51 @@ def is_neon_pooler_host(hostname: str | None) -> bool:
     """Return True when `hostname` is a Neon PgBouncer `-pooler` endpoint."""
     if not is_neon_host(hostname) or hostname is None or "." not in hostname:
         return False
-    first_label = hostname.lower().split(".", 1)[0]
-    return first_label.endswith(_NEON_POOLER_LABEL_SUFFIX) and len(first_label) > len(
-        _NEON_POOLER_LABEL_SUFFIX
+    first_label = hostname.lower().rstrip(".").split(".", 1)[0]
+    return (
+        extract_neon_endpoint_id(hostname) is not None
+        and first_label.endswith(_NEON_POOLER_LABEL_SUFFIX)
+        and len(first_label) > len(_NEON_POOLER_LABEL_SUFFIX)
     )
+
+
+def extract_neon_endpoint_id(hostname: str | None) -> str | None:
+    """Return the normalized Neon endpoint ID (without `-pooler`) or ``None``.
+
+    Validates that ``hostname`` has full Neon endpoint subdomain structure
+    (at least 4 DNS labels ending in ``.neon.tech`` with valid labels and no
+    duplicate ``-pooler`` suffixes), returning ``None`` for bare ``neon.tech``
+    or non-endpoint hosts such as ``console.neon.tech``.
+    """
+    if not hostname or not is_neon_host(hostname):
+        return None
+    cleaned = hostname.lower().rstrip(".")
+    labels = cleaned.split(".")
+    if len(labels) < 4 or labels[-2:] != ["neon", "tech"]:
+        return None
+    if any(not _DNS_LABEL_RE.match(label) for label in labels):
+        return None
+    first_label = labels[0]
+    if first_label.endswith(_NEON_POOLER_LABEL_SUFFIX):
+        stripped = first_label[: -len(_NEON_POOLER_LABEL_SUFFIX)]
+        if (
+            not stripped
+            or stripped.endswith(_NEON_POOLER_LABEL_SUFFIX)
+            or not _DNS_LABEL_RE.match(stripped)
+        ):
+            return None
+        return stripped
+    return first_label
+
+
+def normalize_neon_host(hostname: str | None) -> str | None:
+    """Return the lowercased direct Neon hostname (stripping `-pooler`), or ``None``."""
+    endpoint_id = extract_neon_endpoint_id(hostname)
+    if not endpoint_id or hostname is None:
+        return None
+    cleaned = hostname.lower().rstrip(".")
+    _, rest = cleaned.split(".", 1)
+    return f"{endpoint_id}.{rest}"
 
 
 def is_neon_pooler_url(database_url: str) -> bool:
@@ -151,6 +196,59 @@ def _parse_positive_float(raw_value: str, *, param_name: str) -> float:
     return parsed_float
 
 
+def _validate_options_endpoint(
+    raw_val: str,
+    *,
+    hostname: str,
+    neon_host: bool,
+    pooled_host: bool,
+) -> None:
+    matches = _OPTIONS_ENDPOINT_RE.findall(raw_val)
+    if not matches:
+        return
+
+    normalized_endpoints: set[str] = set()
+    any_has_pooler = False
+    for match in matches:
+        token = match.strip().lower()
+        if not token:
+            msg = "Database URL options endpoint parameter must not be empty."
+            raise ValueError(msg)
+        if token.endswith(_NEON_POOLER_LABEL_SUFFIX):
+            any_has_pooler = True
+            norm = token[: -len(_NEON_POOLER_LABEL_SUFFIX)]
+            if not norm or norm.endswith(_NEON_POOLER_LABEL_SUFFIX) or not _DNS_LABEL_RE.match(norm):
+                msg = "Invalid endpoint identifier in database URL options parameter."
+                raise ValueError(msg)
+        else:
+            norm = token
+            if not _DNS_LABEL_RE.match(norm):
+                msg = "Invalid endpoint identifier in database URL options parameter."
+                raise ValueError(msg)
+        normalized_endpoints.add(norm)
+
+    if not neon_host:
+        msg = "Database URL options endpoint parameter is only supported for Neon PostgreSQL hosts."
+        raise ValueError(msg)
+
+    if len(normalized_endpoints) > 1:
+        msg = "Conflicting endpoint values in database URL options parameter."
+        raise ValueError(msg)
+
+    option_endpoint = next(iter(normalized_endpoints))
+    host_endpoint = extract_neon_endpoint_id(hostname)
+    if option_endpoint != host_endpoint:
+        msg = (
+            f"Database URL options endpoint {option_endpoint!r} conflicts with Neon "
+            f"hostname endpoint {host_endpoint!r}."
+        )
+        raise ValueError(msg)
+
+    if not pooled_host and any_has_pooler:
+        msg = "Direct Neon PostgreSQL URL must not specify a '-pooler' endpoint in options."
+        raise ValueError(msg)
+
+
 def _parse_and_validate_postgres_url(raw_url: str) -> _ParsedPostgresUrl:
     value = raw_url.strip()
     if not value:
@@ -192,6 +290,9 @@ def _parse_and_validate_postgres_url(raw_url: str) -> _ParsedPostgresUrl:
         raise ValueError(msg)
 
     neon_host = is_neon_host(hostname)
+    if neon_host and extract_neon_endpoint_id(hostname) is None:
+        msg = "Neon PostgreSQL URL hostname must include a valid Neon endpoint subdomain."
+        raise ValueError(msg)
     pooled_host = is_neon_pooler_host(hostname)
 
     if neon_host and (not parsed.username or not parsed.password):
@@ -299,6 +400,13 @@ def _parse_and_validate_postgres_url(raw_url: str) -> _ParsedPostgresUrl:
             if not raw_val:
                 msg = f"Query parameter {key!r} in database URL must not be empty."
                 raise ValueError(msg)
+            if key == "options":
+                _validate_options_endpoint(
+                    raw_val,
+                    hostname=hostname,
+                    neon_host=neon_host,
+                    pooled_host=pooled_host,
+                )
             extra_items.append((key, raw_val))
         elif key == "target_session_attrs":
             lowered_tsa = raw_val.lower()
@@ -401,6 +509,31 @@ def derive_direct_database_url(database_url: str, direct_database_url: str | Non
             return normalized_primary
         if parsed_direct.path != parsed_primary.path:
             msg = "DIRECT_DATABASE_URL must target the same database name as DATABASE_URL."
+            raise ValueError(msg)
+        primary_is_neon = is_neon_host(parsed_primary.hostname)
+        direct_is_neon = is_neon_host(parsed_direct.hostname)
+        if primary_is_neon and not direct_is_neon:
+            msg = "DIRECT_DATABASE_URL must target a Neon endpoint when DATABASE_URL targets Neon."
+            raise ValueError(msg)
+        if primary_is_neon and direct_is_neon:
+            primary_endpoint = extract_neon_endpoint_id(parsed_primary.hostname)
+            direct_endpoint = extract_neon_endpoint_id(parsed_direct.hostname)
+            if not primary_endpoint or not direct_endpoint or primary_endpoint != direct_endpoint:
+                msg = (
+                    "DIRECT_DATABASE_URL must target the same Neon endpoint as DATABASE_URL "
+                    f"(got endpoint {direct_endpoint!r} vs {primary_endpoint!r})."
+                )
+                raise ValueError(msg)
+            primary_norm_host = normalize_neon_host(parsed_primary.hostname)
+            direct_norm_host = normalize_neon_host(parsed_direct.hostname)
+            if not primary_norm_host or not direct_norm_host or primary_norm_host != direct_norm_host:
+                msg = (
+                    "DIRECT_DATABASE_URL must target the same Neon host as DATABASE_URL "
+                    f"(got {direct_norm_host!r} vs {primary_norm_host!r})."
+                )
+                raise ValueError(msg)
+        if not primary_is_neon and direct_is_neon:
+            msg = "DIRECT_DATABASE_URL must not target a Neon endpoint when DATABASE_URL is non-Neon."
             raise ValueError(msg)
         return normalized_direct
 
@@ -560,6 +693,23 @@ class Settings(BaseSettings):
             "~300s idle scale-to-zero threshold)."
         ),
     )
+    db_readiness_timeout_seconds: float = Field(
+        default=8.0,
+        ge=1.0,
+        le=30.0,
+        description=(
+            "Timeout in seconds for /api/v1/health/ready PostgreSQL connectivity "
+            "and Alembic head verification."
+        ),
+    )
+
+    @field_validator("db_readiness_timeout_seconds", mode="before")
+    @classmethod
+    def _reject_bool_readiness_timeout(cls, value: object) -> object:
+        if isinstance(value, bool):
+            msg = "db_readiness_timeout_seconds must be a number between 1 and 30 seconds, not a boolean."
+            raise ValueError(msg)
+        return value
 
     @field_validator("database_url")
     @classmethod
@@ -587,6 +737,25 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_direct_matches_primary_database(self) -> Settings:
+        if self.environment is Environment.PRODUCTION:
+            primary_host = (urllib.parse.urlsplit(self.database_url).hostname or "").lower().rstrip(".")
+            if primary_host in _PRODUCTION_FORBIDDEN_LOCAL_DB_HOSTS:
+                msg = (
+                    "DATABASE_URL must not target a local database host "
+                    f"({primary_host!r}) when ENVIRONMENT='production'. "
+                    "Configure an explicit production PostgreSQL DATABASE_URL."
+                )
+                raise ValueError(msg)
+            if self.direct_database_url is not None:
+                direct_host = (
+                    (urllib.parse.urlsplit(self.direct_database_url).hostname or "").lower().rstrip(".")
+                )
+                if direct_host in _PRODUCTION_FORBIDDEN_LOCAL_DB_HOSTS:
+                    msg = (
+                        "DIRECT_DATABASE_URL must not target a local database host "
+                        f"({direct_host!r}) when ENVIRONMENT='production'."
+                    )
+                    raise ValueError(msg)
         _ = derive_direct_database_url(self.database_url, self.direct_database_url)
         return self
 

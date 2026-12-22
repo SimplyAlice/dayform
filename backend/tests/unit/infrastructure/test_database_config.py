@@ -14,12 +14,15 @@ from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
 from app.core.config import (
+    Environment,
     Settings,
     derive_direct_database_url,
+    extract_neon_endpoint_id,
     is_neon_host,
     is_neon_pooler_host,
     is_neon_pooler_url,
     normalize_asyncpg_database_url,
+    normalize_neon_host,
     resolve_asyncpg_connect_config,
 )
 
@@ -363,14 +366,124 @@ class TestAlembicDirectUrlAndEngineConfiguration:
             ),
             direct_database_url=(
                 "postgresql://neondb_owner:secret"
-                "@ep-explicit-direct-999999.us-west-2.aws.neon.tech/neondb?sslmode=verify-full"
+                "@ep-cool-rain-123456.us-west-2.aws.neon.tech/neondb?sslmode=verify-full"
             ),
         )
         assert is_neon_pooler_url(settings.database_url) is True
         assert settings.migration_database_url == (
             "postgresql+asyncpg://neondb_owner:secret"
-            "@ep-explicit-direct-999999.us-west-2.aws.neon.tech/neondb?ssl=verify-full"
+            "@ep-cool-rain-123456.us-west-2.aws.neon.tech/neondb?ssl=verify-full"
         )
+
+    def test_extract_and_normalize_neon_endpoint_helpers(self) -> None:
+        assert (
+            extract_neon_endpoint_id("ep-winter-poetry-bf8n8w98-pooler.c-5.us-west-2.aws.neon.tech")
+            == "ep-winter-poetry-bf8n8w98"
+        )
+        assert (
+            extract_neon_endpoint_id("EP-WINTER-POETRY-BF8N8W98.c-5.us-west-2.aws.neon.tech.")
+            == "ep-winter-poetry-bf8n8w98"
+        )
+        assert (
+            normalize_neon_host("EP-COOL-RAIN-123456-pooler.c-2.us-west-2.aws.neon.tech.")
+            == "ep-cool-rain-123456.c-2.us-west-2.aws.neon.tech"
+        )
+        assert extract_neon_endpoint_id("neon.tech") is None
+        assert normalize_neon_host("neon.tech") is None
+        assert extract_neon_endpoint_id("console.neon.tech") is None
+        assert extract_neon_endpoint_id(".neon.tech") is None
+        assert extract_neon_endpoint_id("ep-cool-rain-pooler-pooler.us-west-2.aws.neon.tech") is None
+        assert is_neon_pooler_host("ep-cool-rain-pooler-pooler.us-west-2.aws.neon.tech") is False
+        assert extract_neon_endpoint_id("localhost") is None
+        assert normalize_neon_host("postgres") is None
+
+    def test_rejects_bare_neon_domain_or_mismatched_cluster_host_and_options_endpoint(self) -> None:
+        with pytest.raises(ValueError, match="valid Neon endpoint subdomain"):
+            normalize_asyncpg_database_url("postgresql://dayform_owner:S3cr3t@neon.tech/dayform?sslmode=require")
+
+        # Same first label, different region/cluster host suffix must still be rejected.
+        west_pool = (
+            "postgresql://dayform_owner:S3cr3t!"
+            "@ep-cool-rain-123456-pooler.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+        )
+        east_direct = (
+            "postgresql://dayform_owner:S3cr3t!"
+            "@ep-cool-rain-123456.us-east-1.aws.neon.tech/dayform?sslmode=require"
+        )
+        with pytest.raises(ValueError, match="same Neon host") as exc_info:
+            derive_direct_database_url(west_pool, east_direct)
+        assert "S3cr3t!" not in str(exc_info.value)
+
+        # Conflicting options=endpoint=... must fail cleanly without leaking password.
+        conflicting_options = (
+            "postgresql://dayform_owner:S3cr3t!"
+            "@ep-falling-scene-bf0mh998-pooler.c-5.us-west-2.aws.neon.tech/dayform"
+            "?sslmode=require&options=endpoint%3Dep-winter-poetry-bf8n8w98"
+        )
+        with pytest.raises(ValueError, match="conflicts with Neon hostname endpoint") as opt_exc:
+            normalize_asyncpg_database_url(conflicting_options)
+        assert "S3cr3t!" not in str(opt_exc.value)
+
+        direct_with_pooler_option = (
+            "postgresql://dayform_owner:S3cr3t!"
+            "@ep-falling-scene-bf0mh998.c-5.us-west-2.aws.neon.tech/dayform"
+            "?sslmode=require&options=endpoint%3Dep-falling-scene-bf0mh998-pooler"
+        )
+        with pytest.raises(ValueError, match="must not specify a '-pooler' endpoint in options"):
+            normalize_asyncpg_database_url(direct_with_pooler_option)
+
+        local_with_neon_option = (
+            "postgresql://dayform:dayform@localhost:5432/dayform_test"
+            "?options=endpoint%3Dep-winter-poetry-bf8n8w98"
+        )
+        with pytest.raises(ValueError, match="only supported for Neon PostgreSQL hosts"):
+            normalize_asyncpg_database_url(local_with_neon_option)
+
+    def test_rejects_mismatched_neon_endpoints_even_with_identical_database_name(self) -> None:
+        prod_pooled = (
+            "postgresql://dayform_owner:Sup3rS3cret!"
+            "@ep-winter-poetry-bf8n8w98-pooler.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+        )
+        test_direct = (
+            "postgresql://dayform_owner:Sup3rS3cret!"
+            "@ep-falling-scene-bf0mh998.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+        )
+        with pytest.raises(ValueError, match="same Neon endpoint") as exc_info:
+            derive_direct_database_url(prod_pooled, test_direct)
+        assert "Sup3rS3cret!" not in str(exc_info.value)
+
+        with pytest.raises(ValidationError, match="same Neon endpoint"):
+            Settings(
+                secret_key="unit-test-secret",
+                database_url=test_direct.replace("bf0mh998.", "bf0mh998-pooler."),
+                direct_database_url=prod_pooled.replace("-pooler.", "."),
+            )
+
+    def test_rejects_mixed_neon_and_non_neon_direct_urls(self) -> None:
+        neon_pooled = (
+            "postgresql://dayform_owner:secret"
+            "@ep-winter-poetry-bf8n8w98-pooler.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+        )
+        with pytest.raises(ValueError, match="must target a Neon endpoint"):
+            derive_direct_database_url(
+                neon_pooled,
+                "postgresql://dayform:dayform@localhost:5432/dayform",
+            )
+        with pytest.raises(ValueError, match="must not target a Neon endpoint"):
+            derive_direct_database_url(
+                "postgresql://dayform:dayform@db.internal.example:5432/dayform",
+                "postgresql://dayform_owner:secret@ep-winter-poetry-bf8n8w98.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require",
+            )
+
+    def test_preserves_local_postgresql_direct_url_compatibility(self) -> None:
+        local_primary = "postgresql://dayform:dayform@localhost:5432/dayform_test"
+        local_direct = "postgresql://dayform:dayform@127.0.0.1:5432/dayform_test"
+        assert (
+            derive_direct_database_url(local_primary, local_direct)
+            == "postgresql+asyncpg://dayform:dayform@127.0.0.1:5432/dayform_test"
+        )
+        with pytest.raises(ValueError, match="Database URL is malformed|Unsupported database URL"):
+            derive_direct_database_url(local_primary, "not-a-valid-url")
 
     def test_settings_rejects_mismatched_database_name_between_primary_and_direct(self) -> None:
         with pytest.raises(
@@ -471,3 +584,122 @@ class TestAlembicDirectUrlAndEngineConfiguration:
                 "statement_cache_size": 0,
             },
         )
+
+
+class TestProductionDatabaseConfigurationGuard:
+    @pytest.mark.parametrize(
+        ("local_host_expr", "expected_host"),
+        [
+            ("postgres", "postgres"),
+            ("POSTGRES", "postgres"),
+            ("localhost", "localhost"),
+            ("LOCALHOST.", "localhost"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("[::1]", "::1"),
+            ("0.0.0.0", "0.0.0.0"),
+        ],
+    )
+    def test_production_rejects_local_database_hosts_without_leaking_credentials(
+        self,
+        local_host_expr: str,
+        expected_host: str,
+    ) -> None:
+        secret = "ProdGuardSecretPass88!"
+        with pytest.raises(
+            ValidationError,
+            match=r"DATABASE_URL must not target a local database host",
+        ) as exc_info:
+            Settings(
+                secret_key="prod-secret-key",
+                environment=Environment.PRODUCTION,
+                database_url=f"postgresql://dayform:{secret}@{local_host_expr}:5432/dayform",
+                _env_file=None,
+            )
+        error_text = str(exc_info.value)
+        assert expected_host in error_text
+        assert secret not in error_text
+
+    def test_production_rejects_missing_database_url_default_fallback_even_with_neon_direct_url(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("DIRECT_DATABASE_URL", raising=False)
+
+        with pytest.raises(
+            ValidationError,
+            match=r"DATABASE_URL must not target a local database host \('postgres'\)",
+        ):
+            Settings(
+                secret_key="prod-secret-key",
+                environment="production",
+                _env_file=None,
+            )
+
+        # Must also refuse to fall back or silently ignore DIRECT_DATABASE_URL when DATABASE_URL is omitted.
+        with pytest.raises(
+            ValidationError,
+            match=r"DATABASE_URL must not target a local database host \('postgres'\)",
+        ):
+            Settings(
+                secret_key="prod-secret-key",
+                environment="production",
+                direct_database_url=(
+                    "postgresql://dayform_owner:secret"
+                    "@ep-winter-poetry-bf8n8w98.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+                ),
+                _env_file=None,
+            )
+
+    @pytest.mark.parametrize("local_host", ["postgres", "localhost", "127.0.0.1", "[::1]"])
+    def test_production_rejects_local_direct_database_url_even_when_primary_is_remote(
+        self,
+        local_host: str,
+    ) -> None:
+        secret = "DirectLocalSecret77!"
+        with pytest.raises(
+            ValidationError,
+            match=r"DIRECT_DATABASE_URL must not target a local database host",
+        ) as exc_info:
+            Settings(
+                secret_key="prod-secret-key",
+                environment=Environment.PRODUCTION,
+                database_url="postgresql://dayform:remote_secret@db.prod.internal:5432/dayform?sslmode=require",
+                direct_database_url=f"postgresql://dayform:{secret}@{local_host}:5432/dayform",
+                _env_file=None,
+            )
+        assert secret not in str(exc_info.value)
+
+    def test_production_accepts_explicit_neon_pooled_and_direct_endpoints(self) -> None:
+        settings = Settings(
+            secret_key="prod-secret-key",
+            environment=Environment.PRODUCTION,
+            database_url=(
+                "postgresql://dayform_owner:secret"
+                "@ep-winter-poetry-bf8n8w98-pooler.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+            ),
+            direct_database_url=(
+                "postgresql://dayform_owner:secret"
+                "@ep-winter-poetry-bf8n8w98.c-5.us-west-2.aws.neon.tech/dayform?sslmode=require"
+            ),
+            _env_file=None,
+        )
+        assert settings.is_production is True
+        assert is_neon_pooler_url(settings.database_url) is True
+        assert is_neon_pooler_url(settings.migration_database_url) is False
+
+    @pytest.mark.parametrize("non_prod_env", [Environment.DEVELOPMENT, Environment.TESTING])
+    @pytest.mark.parametrize("local_host", ["postgres", "localhost", "127.0.0.1"])
+    def test_development_and_testing_preserve_local_database_hosts(
+        self,
+        non_prod_env: Environment,
+        local_host: str,
+    ) -> None:
+        settings = Settings(
+            secret_key="dev-or-test-secret",
+            environment=non_prod_env,
+            database_url=f"postgresql+asyncpg://dayform:dayform@{local_host}:5432/dayform_test",
+            _env_file=None,
+        )
+        assert settings.environment is non_prod_env
+        assert local_host in settings.database_url

@@ -10,13 +10,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.api.v1.health import (
-    DB_READINESS_TIMEOUT_SECONDS,
     _check_database_readiness,
     get_expected_alembic_heads,
 )
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.infrastructure.cache.redis import dispose_redis_pool, get_redis_client, get_redis_pool
 
 
@@ -54,12 +55,13 @@ def _make_fake_engine(
     return engine
 
 
-def _no_redis_settings() -> SimpleNamespace:
+def _no_redis_settings(*, db_readiness_timeout_seconds: float = 8.0) -> SimpleNamespace:
     return SimpleNamespace(
         api_v1_prefix="/api/v1",
         project_name="Dayform",
         version="0.1.0",
         redis_url=None,
+        db_readiness_timeout_seconds=db_readiness_timeout_seconds,
     )
 
 
@@ -76,15 +78,110 @@ async def test_health_returns_ok(client: AsyncClient) -> None:
     assert body["version"] == settings.version
 
 
-def test_database_readiness_timeout_constant() -> None:
-    assert DB_READINESS_TIMEOUT_SECONDS == 3.5
+def test_settings_db_readiness_timeout_default_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.api.v1.health as health_module
+
+    monkeypatch.delenv("DB_READINESS_TIMEOUT_SECONDS", raising=False)
+    assert not hasattr(health_module, "DB_READINESS_TIMEOUT_SECONDS")
+
+    default_settings = Settings(secret_key="unit-test-secret", _env_file=None)
+    assert default_settings.db_readiness_timeout_seconds == 8.0
+
+    min_settings = Settings(
+        secret_key="unit-test-secret",
+        db_readiness_timeout_seconds=1.0,
+        _env_file=None,
+    )
+    max_settings = Settings(
+        secret_key="unit-test-secret",
+        db_readiness_timeout_seconds=30.0,
+        _env_file=None,
+    )
+    assert min_settings.db_readiness_timeout_seconds == 1.0
+    assert max_settings.db_readiness_timeout_seconds == 30.0
+
+    monkeypatch.setenv("DB_READINESS_TIMEOUT_SECONDS", "12.5")
+    env_settings = Settings(secret_key="unit-test-secret", _env_file=None)
+    assert env_settings.db_readiness_timeout_seconds == 12.5
+    monkeypatch.delenv("DB_READINESS_TIMEOUT_SECONDS", raising=False)
+
+    for invalid_timeout in (0.99, 0.0, -5.0, 30.01, 60.0, float("nan"), float("inf"), True, False):
+        with pytest.raises(ValidationError):
+            Settings(
+                secret_key="unit-test-secret",
+                db_readiness_timeout_seconds=invalid_timeout,  # type: ignore[arg-type]
+                _env_file=None,
+            )
+
+
+@pytest.mark.asyncio
+async def test_readiness_omits_redundant_select_1_and_handles_table_vs_connection_errors(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    app.dependency_overrides[get_settings] = _no_redis_settings
+    expected = sorted(get_expected_alembic_heads())
+    fake_engine = _make_fake_engine(applied_revisions=expected)
+
+    try:
+        with patch("app.api.v1.health.get_engine", return_value=fake_engine):
+            response = await client.get("/api/v1/health/ready")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    conn = fake_engine.connect.return_value.__aenter__.return_value
+    executed_sql = [str(call.args[0]).strip() for call in conn.execute.await_args_list]
+    assert executed_sql == ["SELECT version_num FROM alembic_version"]
+    assert all("SELECT 1" not in sql.upper() for sql in executed_sql)
+
+    # SQLAlchemy ProgrammingError (e.g. UndefinedTableError) maps to connected + unmigrated (503).
+    app.dependency_overrides[get_settings] = _no_redis_settings
+    prog_err_engine = _make_fake_engine()
+    prog_err_engine.connect.return_value.__aenter__.return_value.execute = AsyncMock(
+        side_effect=ProgrammingError(
+            "SELECT version_num FROM alembic_version",
+            {},
+            Exception('relation "alembic_version" does not exist'),
+        )
+    )
+    try:
+        with patch("app.api.v1.health.get_engine", return_value=prog_err_engine):
+            prog_resp = await client.get("/api/v1/health/ready")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert prog_resp.status_code == 503
+    assert prog_resp.json()["database"] == "connected"
+    assert prog_resp.json()["alembic_head"] == "unmigrated"
+
+    # Query-time connection drop (OperationalError / ConnectionResetError) must NOT masquerade as unmigrated.
+    app.dependency_overrides[get_settings] = _no_redis_settings
+    secret = "DroppedConnSecret99!"
+    conn_drop_engine = _make_fake_engine()
+    conn_drop_engine.connect.return_value.__aenter__.return_value.execute = AsyncMock(
+        side_effect=OperationalError(
+            "SELECT version_num FROM alembic_version",
+            {},
+            Exception(f"server closed connection postgresql://u:{secret}@ep-db.neon.tech/dayform"),
+        )
+    )
+    try:
+        with patch("app.api.v1.health.get_engine", return_value=conn_drop_engine):
+            drop_resp = await client.get("/api/v1/health/ready")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert drop_resp.status_code == 503
+    assert drop_resp.json()["database"] == "error: OperationalError"
+    assert drop_resp.json()["alembic_head"] is None
+    assert secret not in drop_resp.text
 
 
 @pytest.mark.asyncio
 async def test_readiness_completes_within_timeout_and_releases_connection(
     app: FastAPI, client: AsyncClient
 ) -> None:
-    app.dependency_overrides[get_settings] = _no_redis_settings
+    app.dependency_overrides[get_settings] = lambda: _no_redis_settings(db_readiness_timeout_seconds=1.0)
     fake_engine = _make_fake_engine(applied_revisions=sorted(get_expected_alembic_heads()))
     orig_execute = fake_engine.connect.return_value.__aenter__.return_value.execute
 
@@ -94,10 +191,7 @@ async def test_readiness_completes_within_timeout_and_releases_connection(
 
     fake_engine.connect.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=fast_execute)
     try:
-        with (
-            patch("app.api.v1.health.DB_READINESS_TIMEOUT_SECONDS", 0.5),
-            patch("app.api.v1.health.get_engine", return_value=fake_engine),
-        ):
+        with patch("app.api.v1.health.get_engine", return_value=fake_engine):
             response = await client.get("/api/v1/health/ready")
     finally:
         app.dependency_overrides.clear()
@@ -111,7 +205,7 @@ async def test_readiness_completes_within_timeout_and_releases_connection(
 async def test_readiness_returns_503_when_db_query_exceeds_timeout_and_closes_connection(
     app: FastAPI, client: AsyncClient
 ) -> None:
-    app.dependency_overrides[get_settings] = _no_redis_settings
+    app.dependency_overrides[get_settings] = lambda: _no_redis_settings(db_readiness_timeout_seconds=0.05)
     fake_engine = _make_fake_engine(applied_revisions=sorted(get_expected_alembic_heads()))
 
     async def slow_execute(*args, **kwargs):
@@ -120,10 +214,7 @@ async def test_readiness_returns_503_when_db_query_exceeds_timeout_and_closes_co
 
     fake_engine.connect.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=slow_execute)
     try:
-        with (
-            patch("app.api.v1.health.DB_READINESS_TIMEOUT_SECONDS", 0.05),
-            patch("app.api.v1.health.get_engine", return_value=fake_engine),
-        ):
+        with patch("app.api.v1.health.get_engine", return_value=fake_engine):
             response = await client.get("/api/v1/health/ready")
     finally:
         app.dependency_overrides.clear()
@@ -139,7 +230,7 @@ async def test_readiness_returns_503_when_db_query_exceeds_timeout_and_closes_co
 async def test_readiness_returns_503_when_db_connect_exceeds_timeout(
     app: FastAPI, client: AsyncClient
 ) -> None:
-    app.dependency_overrides[get_settings] = _no_redis_settings
+    app.dependency_overrides[get_settings] = lambda: _no_redis_settings(db_readiness_timeout_seconds=0.05)
     fake_engine = _make_fake_engine(applied_revisions=sorted(get_expected_alembic_heads()))
 
     async def slow_connect():
@@ -148,10 +239,7 @@ async def test_readiness_returns_503_when_db_connect_exceeds_timeout(
 
     fake_engine.connect.return_value.__aenter__ = AsyncMock(side_effect=slow_connect)
     try:
-        with (
-            patch("app.api.v1.health.DB_READINESS_TIMEOUT_SECONDS", 0.05),
-            patch("app.api.v1.health.get_engine", return_value=fake_engine),
-        ):
+        with patch("app.api.v1.health.get_engine", return_value=fake_engine):
             response = await client.get("/api/v1/health/ready")
     finally:
         app.dependency_overrides.clear()
@@ -365,6 +453,7 @@ async def test_readiness_handles_configured_redis_success_and_failure(
         project_name="Dayform",
         version="0.1.0",
         redis_url="redis://localhost:6379/0",
+        db_readiness_timeout_seconds=8.0,
     )
     app.dependency_overrides[get_settings] = lambda: fake_settings
     fake_engine = _make_fake_engine(applied_revisions=sorted(get_expected_alembic_heads()))

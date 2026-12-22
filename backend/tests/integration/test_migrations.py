@@ -22,17 +22,22 @@ same test process unreliable.
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import asyncpg
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import get_settings
+from tests.integration.db_safety import (
+    assert_local_disposable_migration_url,
+    resolve_local_migration_test_database_config,
+)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
-import socket
 
 TEST_DB_NAME = "careeros_alembic_migration_test"
 
@@ -51,15 +56,39 @@ def _admin_dsn(settings_database_url: str) -> str:
     """The `postgresql://` (sync, asyncpg-driver-less) DSN for admin
     connections, derived from the app's async SQLAlchemy URL.
     """
+    assert_local_disposable_migration_url(settings_database_url)
     return settings_database_url.replace("postgresql+asyncpg://", "postgresql://").rsplit("/", 1)[0]
 
 
 @pytest.fixture
 async def migration_test_database_url() -> str:
-    """Creates a disposable database for this test only, and drops it afterward."""
-    settings = get_settings()
+    """Creates a disposable local database for this test only, and drops it afterward.
+
+    Restricted to local disposable PostgreSQL instances; skips explicitly on
+    remote Neon branches and fails closed on unsafe targets.
+    """
+    fallback_db: str | None = None
+    fallback_direct: str | None = None
+    fallback_env: str | None = None
+    try:
+        settings = get_settings()
+        fallback_db = settings.database_url
+        fallback_direct = settings.direct_database_url
+        fallback_env = settings.environment.value
+    except ValidationError:
+        pass
+
+    cfg, skip_reason = resolve_local_migration_test_database_config(
+        os.environ,
+        fallback_database_url=fallback_db,
+        fallback_direct_database_url=fallback_direct,
+        fallback_environment=fallback_env,
+    )
+    if skip_reason is not None or cfg is None:
+        pytest.skip(skip_reason or "Local disposable PostgreSQL is required for CREATE/DROP DATABASE tests.")
+
     admin_dsn = _admin_dsn(
-        _resolve_host(settings.database_url)
+        _resolve_host(cfg.direct_url)
     )
     admin_conn = await asyncpg.connect(admin_dsn + "/postgres")
     try:
@@ -68,17 +97,27 @@ async def migration_test_database_url() -> str:
     finally:
         await admin_conn.close()
 
-    yield f"postgresql+asyncpg://{admin_dsn.split('://', 1)[1]}/{TEST_DB_NAME}"
-
-    admin_conn = await asyncpg.connect(admin_dsn + "/postgres")
     try:
-        await admin_conn.execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)')
+        yield f"postgresql+asyncpg://{admin_dsn.split('://', 1)[1]}/{TEST_DB_NAME}"
     finally:
-        await admin_conn.close()
+        admin_conn = await asyncpg.connect(admin_dsn + "/postgres")
+        try:
+            await admin_conn.execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)')
+        finally:
+            await admin_conn.close()
 
 
 def _run_alembic(*args: str, database_url: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "DATABASE_URL": database_url}
+    assert_local_disposable_migration_url(database_url)
+    env = {
+        **os.environ,
+        "ENVIRONMENT": "testing",
+        "DATABASE_URL": database_url,
+        "DIRECT_DATABASE_URL": "",
+        "TEST_DATABASE_URL": "",
+        "TEST_DIRECT_DATABASE_URL": "",
+        "RUN_MIGRATIONS_ON_STARTUP": "0",
+    }
     return subprocess.run(  # noqa: S603 — fixed, non-shell argv; not user-controlled input
         [sys.executable, "-m", "alembic", *args],
         cwd=BACKEND_ROOT,

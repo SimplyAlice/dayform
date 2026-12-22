@@ -80,6 +80,10 @@ async def dispose_engine() -> None:
 
     Called during application shutdown (see `app.main`'s lifespan handler)
     so connections are released cleanly rather than left open when the
-    process exits.
+    process exits. Avoids instantiating a cached engine on shutdown if one
+    was never created.
     """
+    cache_info = getattr(get_engine, "cache_info", None)
+    if callable(cache_info) and cache_info().currsize == 0:
+        return
     await get_engine().dispose()

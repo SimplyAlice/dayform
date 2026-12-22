@@ -6,11 +6,11 @@ from decimal import Decimal
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from app.api.deps import get_db_session, get_planning_information_provider
-from app.infrastructure.planning import CapeTownFixtureInformationProvider
 from app.core.config import get_settings
+from app.infrastructure.planning import CapeTownFixtureInformationProvider
 from app.main import create_app
 
 
@@ -440,10 +440,11 @@ async def test_plan_aware_recommendations_endpoint(
 
 
 @pytest.fixture
-async def multi_request_planning_client(db_engine: AsyncEngine):
+async def multi_request_planning_client(db_connection: AsyncConnection):
     app = create_app()
     session_factory = async_sessionmaker(
-        bind=db_engine,
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
         expire_on_commit=False,
         autoflush=False,
     )
@@ -576,7 +577,7 @@ async def test_anonymous_users_plan_isolation_and_protection(
     create_res = await planning_client.post(
         _prefix("planning/plans"),
         headers=headers_a,
-        json={"title": "User A Cape Town Day", "description": "Secret itinerary"},
+        json={"intention": "Secret itinerary", "title": "User A Cape Town Day"},
     )
     assert create_res.status_code == 201
     plan_a_id = create_res.json()["id"]
@@ -584,13 +585,17 @@ async def test_anonymous_users_plan_isolation_and_protection(
     # 4. User A sees Plan A in their list
     list_a = await planning_client.get(_prefix("planning/plans"), headers=headers_a)
     assert list_a.status_code == 200
-    plan_ids_a = [p["id"] for p in list_a.json()["plans"]]
+    plans_a = list_a.json()
+    assert isinstance(plans_a, list)
+    plan_ids_a = [p["id"] for p in plans_a]
     assert plan_a_id in plan_ids_a
 
     # 5. User B does NOT see Plan A in their list
     list_b = await planning_client.get(_prefix("planning/plans"), headers=headers_b)
     assert list_b.status_code == 200
-    plan_ids_b = [p["id"] for p in list_b.json()["plans"]]
+    plans_b = list_b.json()
+    assert isinstance(plans_b, list)
+    plan_ids_b = [p["id"] for p in plans_b]
     assert plan_a_id not in plan_ids_b
 
     # 6. User B cannot GET Plan A by ID (must return 404)
@@ -611,3 +616,38 @@ async def test_anonymous_users_plan_isolation_and_protection(
         headers=headers_b,
     )
     assert delete_res.status_code == 404
+
+    # 9. Symmetric check: User B creates Plan B, and User A cannot see or mutate Plan B
+    create_b_res = await planning_client.post(
+        _prefix("planning/plans"),
+        headers=headers_b,
+        json={"intention": "User B private outing", "title": "User B Cape Town Day"},
+    )
+    assert create_b_res.status_code == 201
+    plan_b_id = create_b_res.json()["id"]
+
+    list_b_after = await planning_client.get(_prefix("planning/plans"), headers=headers_b)
+    assert list_b_after.status_code == 200
+    plans_b_after = list_b_after.json()
+    assert isinstance(plans_b_after, list)
+    assert [p["id"] for p in plans_b_after] == [plan_b_id]
+
+    list_a_after = await planning_client.get(_prefix("planning/plans"), headers=headers_a)
+    assert list_a_after.status_code == 200
+    plans_a_after = list_a_after.json()
+    assert isinstance(plans_a_after, list)
+    assert [p["id"] for p in plans_a_after] == [plan_a_id]
+
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_b_id}"), headers=headers_a)).status_code == 404
+    assert (
+        await planning_client.patch(
+            _prefix(f"planning/plans/{plan_b_id}"),
+            headers=headers_a,
+            json={"title": "User A Tamper Attempt"},
+        )
+    ).status_code == 404
+    assert (await planning_client.delete(_prefix(f"planning/plans/{plan_b_id}"), headers=headers_a)).status_code == 404
+
+    # 10. Both owners can still read their own plans intact
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_a_id}"), headers=headers_a)).status_code == 200
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_b_id}"), headers=headers_b)).status_code == 200
