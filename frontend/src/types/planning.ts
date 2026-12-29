@@ -82,6 +82,7 @@ export interface DecisionCandidateRead {
   description?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  metadata?: Record<string, string> | null;
 }
 
 export interface RecommendationResponse {
