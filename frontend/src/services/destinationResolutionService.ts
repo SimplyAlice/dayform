@@ -1286,6 +1286,7 @@ export async function enrichDestinationAsync(
   options?: {
     allowLocalityContextFallback?: boolean;
     timeoutMs?: number;
+    apiBaseUrl?: string;
     signal?: AbortSignal;
     fetchImpl?: typeof fetch;
   }
@@ -1311,7 +1312,7 @@ export async function enrichDestinationAsync(
         const needsOsmLookup =
           !input.coordinates ||
           !isWithinGreaterCapeTown(input.coordinates) ||
-          (!input.wikidataId && !input.officialUrl);
+          (!input.wikidataId && !input.officialUrl && !input.officialGuidanceNote);
 
         if (needsOsmLookup) {
           osmFacts = await lookupOpenStreetMapPlaceFacts({
@@ -1322,6 +1323,7 @@ export async function enrichDestinationAsync(
                 ? localityHint.neighbourhood
                 : input.location),
             timeoutMs: options?.timeoutMs,
+            apiBaseUrl: options?.apiBaseUrl,
             fetchImpl: options?.fetchImpl,
           });
         }

@@ -651,3 +651,182 @@ async def test_anonymous_users_plan_isolation_and_protection(
     # 10. Both owners can still read their own plans intact
     assert (await planning_client.get(_prefix(f"planning/plans/{plan_a_id}"), headers=headers_a)).status_code == 200
     assert (await planning_client.get(_prefix(f"planning/plans/{plan_b_id}"), headers=headers_b)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_saved_isivivana_plan_preserves_guidance_metadata_and_ownership_isolation(
+    planning_client: AsyncClient,
+) -> None:
+    anon_a = await planning_client.post(_prefix("auth/anonymous-session"))
+    anon_b = await planning_client.post(_prefix("auth/anonymous-session"))
+    assert anon_a.status_code == 201
+    assert anon_b.status_code == 201
+    headers_a = {"Authorization": f"Bearer {anon_a.json()['access_token']}"}
+    headers_b = {"Authorization": f"Bearer {anon_b.json()['access_token']}"}
+
+    create_res = await planning_client.post(
+        _prefix("planning/plans"),
+        headers=headers_a,
+        json={
+            "intention": "Explore community arts in Khayelitsha",
+            "title": "Khayelitsha Day",
+            "location": "Khayelitsha",
+            "group_size": 1,
+        },
+    )
+    assert create_res.status_code == 201
+    plan_id = create_res.json()["id"]
+
+    # Add Isivivana Centre without client-supplied metadata (simulating legacy/minimal save)
+    add_res = await planning_client.post(
+        _prefix(f"planning/plans/{plan_id}/items"),
+        headers=headers_a,
+        json={
+            "name": "Isivivana Centre",
+            "item_type": "activity",
+            "location": "8 Mzala Street, Khayelitsha, Cape Town",
+            "position": 0,
+        },
+    )
+    assert add_res.status_code == 201
+
+    # Also add a custom stop with no catalogue/gazetteer metadata (backward compatibility)
+    custom_res = await planning_client.post(
+        _prefix(f"planning/plans/{plan_id}/items"),
+        headers=headers_a,
+        json={
+            "name": "Private Family Lunch Spot",
+            "item_type": "food",
+            "location": "Cape Town",
+            "position": 1,
+        },
+    )
+    assert custom_res.status_code == 201
+
+    # Reopen saved plan: enriched metadata and guidance must persist
+    reopened = await planning_client.get(_prefix(f"planning/plans/{plan_id}"), headers=headers_a)
+    assert reopened.status_code == 200
+    items = reopened.json()["items"]
+    isivivana_item = next(i for i in items if i["name"] == "Isivivana Centre")
+    assert isivivana_item["source_url"] == "https://isivivanacentre.org.za"
+    assert isivivana_item["latitude"] == pytest.approx(-34.0491)
+    assert isivivana_item["longitude"] == pytest.approx(18.6736)
+    assert isivivana_item["provider_source"] == "community_open_data"
+    assert "Bertha Movie House" in isivivana_item["metadata"]["schedule_note"]
+    assert "Bertha Movie House" in isivivana_item["description"]
+
+    custom_item = next(i for i in items if i["name"] == "Private Family Lunch Spot")
+    assert custom_item["metadata"] == {}
+    assert custom_item["source_url"] is None
+
+    # Actions endpoint returns matching enriched metadata for Isivivana Centre
+    actions_res = await planning_client.get(_prefix(f"planning/plans/{plan_id}/actions"), headers=headers_a)
+    assert actions_res.status_code == 200
+    act_isivivana = next(i for i in actions_res.json()["items"] if i["item_name"] == "Isivivana Centre")
+    assert act_isivivana["source_url"] == "https://isivivanacentre.org.za"
+    assert act_isivivana["latitude"] == pytest.approx(-34.0491)
+    assert act_isivivana["longitude"] == pytest.approx(18.6736)
+    assert act_isivivana["provider_source"] == "community_open_data"
+    assert "Bertha Movie House" in act_isivivana["metadata"]["schedule_note"]
+
+    # Ownership isolation preserved on both saved plan and actions endpoints
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_id}"), headers=headers_b)).status_code == 404
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_id}/actions"), headers=headers_b)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_both_saved_plan_endpoints_enforce_conservative_venue_matching(
+    planning_client: AsyncClient,
+) -> None:
+    anon_a = await planning_client.post(_prefix("auth/anonymous-session"))
+    anon_b = await planning_client.post(_prefix("auth/anonymous-session"))
+    assert anon_a.status_code == 201
+    assert anon_b.status_code == 201
+    headers_a = {"Authorization": f"Bearer {anon_a.json()['access_token']}"}
+    headers_b = {"Authorization": f"Bearer {anon_b.json()['access_token']}"}
+
+    create_res = await planning_client.post(
+        _prefix("planning/plans"),
+        headers=headers_a,
+        json={
+            "intention": "Verify venue identity across saved plan endpoints",
+            "title": "Identity Check Plan",
+            "location": "Cape Town",
+            "group_size": 2,
+        },
+    )
+    assert create_res.status_code == 201
+    plan_id = create_res.json()["id"]
+
+    stop_specs = [
+        # Negative cases
+        {"name": "Centre", "item_type": "activity", "location": "Cape Town"},
+        {"name": "Garden", "item_type": "activity", "location": "Cape Town"},
+        {"name": "House", "item_type": "food", "location": "Cape Town"},
+        {"name": "Museum", "item_type": "activity", "location": "Cape Town"},
+        {"name": "Olympia Cafe Gardens", "item_type": "food", "location": "Gardens"},
+        {"name": "Kloof Street House", "item_type": "food", "location": "12 Main Road, Kalk Bay, Cape Town"},
+        # Positive cases
+        {"name": "Isivivana Centre", "item_type": "activity", "location": "8 Mzala Street, Khayelitsha, Cape Town"},
+        {"name": "Guga S'Thebe Cultural Centre", "item_type": "activity", "location": "Langa, Cape Town"},
+        {"name": "Kloof Street House", "item_type": "food", "location": "30 Kloof St, Gardens, Cape Town"},
+        {"name": "Museum (Old Pass Court)", "item_type": "activity", "location": "Langa, Cape Town"},
+    ]
+    created_ids: list[str] = []
+    for idx, spec in enumerate(stop_specs):
+        add_res = await planning_client.post(
+            _prefix(f"planning/plans/{plan_id}/items"),
+            headers=headers_a,
+            json={**spec, "position": idx},
+        )
+        assert add_res.status_code == 201
+        created_ids.append(add_res.json()["id"])
+
+    reopened = await planning_client.get(_prefix(f"planning/plans/{plan_id}"), headers=headers_a)
+    assert reopened.status_code == 200
+    plan_items_by_id = {i["id"]: i for i in reopened.json()["items"]}
+
+    actions_res = await planning_client.get(_prefix(f"planning/plans/{plan_id}/actions"), headers=headers_a)
+    assert actions_res.status_code == 200
+    actions_by_id = {i["item_id"]: i for i in actions_res.json()["items"]}
+
+    # Every negative stop must have zero inherited enrichment on BOTH endpoints
+    for idx in range(6):
+        item_id = created_ids[idx]
+        label = stop_specs[idx]["name"]
+        p_item = plan_items_by_id[item_id]
+        a_item = actions_by_id[item_id]
+
+        assert p_item["description"] is None, f"GET /plans leaked description for {label!r}"
+        assert p_item["source_url"] is None, f"GET /plans leaked source_url for {label!r}"
+        assert p_item["latitude"] is None, f"GET /plans leaked latitude for {label!r}"
+        assert p_item["longitude"] is None, f"GET /plans leaked longitude for {label!r}"
+        assert p_item["provider_source"] is None, f"GET /plans leaked provider_source for {label!r}"
+        assert p_item["metadata"] == {}, f"GET /plans leaked metadata for {label!r}"
+
+        assert a_item["description"] is None, f"GET /actions leaked description for {label!r}"
+        assert a_item["source_url"] is None, f"GET /actions leaked source_url for {label!r}"
+        assert a_item["latitude"] is None, f"GET /actions leaked latitude for {label!r}"
+        assert a_item["longitude"] is None, f"GET /actions leaked longitude for {label!r}"
+        assert a_item["provider_source"] is None, f"GET /actions leaked provider_source for {label!r}"
+        assert a_item["metadata"] == {}, f"GET /actions leaked metadata for {label!r}"
+        assert a_item["opening_hours"] is None, f"GET /actions leaked opening_hours for {label!r}"
+
+    # Positive stops must retain authoritative metadata on BOTH endpoints
+    for idx, expected_url in (
+        (6, "https://isivivanacentre.org.za"),
+        (7, "https://www.openstreetmap.org/way/561817993"),
+        (8, "https://www.kloofstreethouse.co.za/"),
+        (9, "https://www.openstreetmap.org/way/724305882"),
+    ):
+        item_id = created_ids[idx]
+        assert plan_items_by_id[item_id]["source_url"] == expected_url
+        assert actions_by_id[item_id]["source_url"] == expected_url
+
+    assert "Bertha Movie House" in plan_items_by_id[created_ids[6]]["metadata"]["schedule_note"]
+    assert "Bertha Movie House" in actions_by_id[created_ids[6]]["metadata"]["schedule_note"]
+    assert actions_by_id[created_ids[8]]["opening_hours"] == "Daily 12:00-23:00"
+
+    # Ownership isolation remains intact on both endpoints
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_id}"), headers=headers_b)).status_code == 404
+    assert (await planning_client.get(_prefix(f"planning/plans/{plan_id}/actions"), headers=headers_b)).status_code == 404

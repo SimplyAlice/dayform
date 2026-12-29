@@ -14,6 +14,7 @@ import {
   loadPersistedWorkspaceState,
   savePersistedAuthSession,
 } from '../utils/persistedState.ts';
+import { pruneSavedPlanStopSnapshotsForUser } from '../utils/savedStopMetadata.ts';
 
 const API_BASE = import.meta.env?.VITE_API_BASE_URL || '/api/v1';
 
@@ -201,9 +202,10 @@ function persistTokens(newAccessToken: unknown, newRefreshToken?: unknown): stri
   if (lastKnownUserId && lastKnownUserId !== newUserId) {
     clearPersistedWorkspaceState();
   }
-  // Also validate any workspace state currently in storage against the new userId
+  // Also validate any workspace state and stop snapshots currently in storage against the new userId
   if (hasStorageAvailable()) {
     loadPersistedWorkspaceState(undefined, Date.now(), newUserId);
+    pruneSavedPlanStopSnapshotsForUser(newUserId);
   }
   lastKnownUserId = newUserId;
 

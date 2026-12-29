@@ -891,16 +891,36 @@ export async function retrieveDynamicDestinationImagery(
   };
 }
 
+function resolveEffectiveApiBaseUrl(explicit?: string): string {
+  if (explicit !== undefined) {
+    return explicit.trim().replace(/\/+$/, '');
+  }
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  const envBase =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL)
+      : '/api/v1';
+  return envBase.trim().replace(/\/+$/, '');
+}
+
 /**
- * Queries OpenStreetMap Nominatim for exact Cape Town place metadata
- * (coordinates, suburb, street address, official website, opening hours, Wikidata ID)
- * when enriching a stop that lacks structured provider metadata.
+ * Resolves exact Cape Town place metadata (coordinates, suburb, street address,
+ * official website, opening hours, Wikidata ID) when enriching a stop that lacks
+ * structured provider metadata.
+ *
+ * In browser runtime (or whenever `apiBaseUrl` is explicitly provided), lookups
+ * are strictly mediated through the Dayform backend `/planning/options/discover`
+ * endpoint and NEVER emit direct requests to `nominatim.openstreetmap.org` or
+ * `photon.komoot.io`.
  */
 export async function lookupOpenStreetMapPlaceFacts(
   params: {
     name: string;
     locality?: string | null;
     timeoutMs?: number;
+    apiBaseUrl?: string;
     fetchImpl?: typeof fetch;
   }
 ): Promise<DynamicPlaceProviderFacts | null> {
@@ -910,6 +930,123 @@ export async function lookupOpenStreetMapPlaceFacts(
   }
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const cleanLoc = (params.locality || '').trim();
+  const isRegionalUmbrella = new Set([
+    'cape town',
+    'southern suburbs',
+    'city bowl',
+    'atlantic seaboard',
+    'false bay',
+    'south peninsula',
+  ]);
+
+  const useBackendMediation =
+    params.fetchImpl === undefined || params.apiBaseUrl !== undefined;
+
+  if (useBackendMediation) {
+    const effectiveApiBase = resolveEffectiveApiBaseUrl(params.apiBaseUrl);
+    if (!effectiveApiBase) {
+      return null;
+    }
+
+    const discoverParams = new URLSearchParams({
+      query: params.name.trim(),
+    });
+    if (cleanLoc && cleanLoc.toLowerCase() !== 'cape town') {
+      discoverParams.set('location', cleanLoc);
+    }
+
+    const discoverUrl = `${effectiveApiBase}/planning/options/discover?${discoverParams.toString()}`;
+    const backendTimeoutMs = Math.min(timeoutMs, 8000);
+    const data = (await fetchJsonWithTimeout(
+      discoverUrl,
+      backendTimeoutMs,
+      fetchImpl
+    )) as { items?: Array<Record<string, unknown>> } | null;
+
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const item of items) {
+      const itemName = String(item.name || '').trim();
+      const itemAddress = String(item.address || '').trim();
+      if (
+        !itemName ||
+        !doesCommonsFileMatchDestination(params.name, itemName, itemName, itemAddress)
+      ) {
+        continue;
+      }
+
+      const latNum = item.latitude != null ? Number(item.latitude) : NaN;
+      const lngNum = item.longitude != null ? Number(item.longitude) : NaN;
+      const coords =
+        Number.isFinite(latNum) &&
+        Number.isFinite(lngNum) &&
+        isWithinGreaterCapeTown({ lat: latNum, lng: lngNum })
+          ? { lat: latNum, lng: lngNum }
+          : undefined;
+
+      const meta =
+        item.metadata && typeof item.metadata === 'object'
+          ? (item.metadata as Record<string, string>)
+          : {};
+      const suburb = String(meta.suburb || '').trim();
+      if (
+        cleanLoc &&
+        !isRegionalUmbrella.has(cleanLoc.toLowerCase()) &&
+        suburb &&
+        !normalizePlaceIdentity(`${suburb} ${itemAddress}`).includes(
+          normalizePlaceIdentity(cleanLoc)
+        )
+      ) {
+        continue;
+      }
+
+      const rawWeb = String(item.source_url || '').trim();
+      const officialUrl =
+        rawWeb.startsWith('https://') || rawWeb.startsWith('http://') ? rawWeb : undefined;
+      const osmId = String(meta.osm_id || '').trim() || undefined;
+      const osmUrl =
+        String(meta.osm_url || '').trim() ||
+        (osmId ? `https://www.openstreetmap.org/${osmId}` : undefined);
+      const scheduleNote = String(meta.schedule_note || '').trim() || undefined;
+
+      const rawProvider = String(item.source || meta.provider || 'openstreetmap')
+        .trim()
+        .toLowerCase();
+      const provider: DynamicPlaceProviderFacts['provider'] =
+        rawProvider === 'wikidata'
+          ? 'wikidata'
+          : rawProvider === 'combined'
+            ? 'combined'
+            : rawProvider === 'openstreetmap'
+              ? 'openstreetmap'
+              : 'dayform_api';
+
+      return {
+        provider,
+        osmId,
+        osmUrl,
+        wikidataId: String(meta.wikidata || '').trim() || undefined,
+        address: itemAddress || undefined,
+        neighbourhood: suburb || cleanLoc || 'Cape Town',
+        coordinates: coords,
+        officialUrl,
+        openingHours: String(item.opening_hours || '').trim() || undefined,
+        phone: String(item.phone || '').trim() || undefined,
+        wheelchair: String(meta.wheelchair || '').trim() || undefined,
+        outdoorSeating: String(meta.outdoor_seating || '').trim() || undefined,
+        cuisine: String(meta.cuisine || '').trim() || undefined,
+        osmCategoryLabel: meta.osm_type
+          ? String(meta.osm_type).replace(/_/g, ' ')
+          : undefined,
+        officialGuidanceNote: scheduleNote,
+        officialGuidanceSource: scheduleNote
+          ? officialUrl || osmUrl || 'Venue record'
+          : undefined,
+      };
+    }
+
+    return null;
+  }
+
   const locClause =
     cleanLoc && cleanLoc.toLowerCase() !== 'cape town'
       ? `${cleanLoc}, Cape Town`
@@ -926,14 +1063,7 @@ export async function lookupOpenStreetMapPlaceFacts(
     bounded: '1',
   });
 
-  const regionalUmbrellas = new Set([
-    'cape town',
-    'southern suburbs',
-    'city bowl',
-    'atlantic seaboard',
-    'false bay',
-    'south peninsula',
-  ]);
+  const regionalUmbrellas = isRegionalUmbrella;
 
   const nonVenueClasses = new Set([
     'boundary',
@@ -944,13 +1074,11 @@ export async function lookupOpenStreetMapPlaceFacts(
     'administrative',
   ]);
 
-  const data = params.fetchImpl !== undefined
-    ? ((await fetchJsonWithTimeout(
-        `https://nominatim.openstreetmap.org/search?${queryParams.toString()}`,
-        timeoutMs,
-        fetchImpl
-      )) as Array<Record<string, unknown>> | null)
-    : null;
+  const data = (await fetchJsonWithTimeout(
+    `https://nominatim.openstreetmap.org/search?${queryParams.toString()}`,
+    timeoutMs,
+    fetchImpl
+  )) as Array<Record<string, unknown>> | null;
 
   if (Array.isArray(data) && data.length > 0) {
     for (const item of data) {

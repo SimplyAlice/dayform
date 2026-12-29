@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   ExecutionActionRead,
   PlanActionsRead,
@@ -27,7 +27,8 @@ import { planSummaryLine, planTitle } from '../utils/planVoice';
 import { resolveEditorialMood } from '../utils/editorialMedia';
 import type { CapeTownDestination } from '../data/catalogueTypes';
 import { CAPE_TOWN_DESTINATIONS } from '../data/capeTownCatalogue';
-import { getTimeOfDayChapter, matchStopToDestination } from '../data/destinationMatcher';
+import { getTimeOfDayChapter, matchStopToDestination, normalizePlaceIdentity } from '../data/destinationMatcher';
+import { hydrateSavedStopEnrichment, loadSavedPlanStopSnapshots } from '../utils/savedStopMetadata';
 import { DestinationDetailModal, SafeDestinationImage } from './DestinationDetailModal';
 import { StopFieldGuideCard } from './StopFieldGuideCard';
 import { StageFrame } from './StageFrame';
@@ -113,6 +114,7 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
   };
 
   const [orchestrated, setOrchestrated] = useState<OrchestratedPlanRead | null>(null);
+  const stopSnapshots = useMemo(() => loadSavedPlanStopSnapshots(plan.id), [plan.id]);
   const planItems = Array.isArray(plan.items) ? plan.items : [];
   const savedBudgetMax = plan.budget?.budget_maximum == null
     ? null
@@ -557,11 +559,18 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
                       status: 'available',
                       description: va.description,
                     }));
-              const rawHours = itemActionsData?.opening_hours || schedStop?.opening_hours;
+              const hydrated = hydrateSavedStopEnrichment(
+                item,
+                itemActionsData,
+                stopSnapshots[normalizePlaceIdentity(item.name || '')] ?? null
+              );
+              const rawHours =
+                hydrated.openingHours || itemActionsData?.opening_hours || schedStop?.opening_hours;
               const formattedHours = rawHours
                 ? (/^open/i.test(rawHours.trim()) ? rawHours.trim() : `Open ${rawHours.trim()}`)
                 : 'Opening hours unavailable';
-              const address = itemActionsData?.address || schedStop?.address || item.location;
+              const address =
+                hydrated.address || itemActionsData?.address || schedStop?.address || item.location;
               const contactHint = itemActionsData?.contact_hint || schedStop?.contact_hint;
               const nextLeg = orchestrated?.legs?.[legOffset + idx];
               const clockStr = item.start_time ? formatCapeTownClock(item.start_time) : null;
@@ -662,18 +671,18 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
                         stopName={item.name}
                         matchedDestination={matchedGuide?.destination ?? null}
                         optionId={item.id}
-                        providerDescription={item.description}
+                        providerDescription={hydrated.description}
                         providerLocation={item.location}
                         providerAddress={address}
                         providerCategory={item.item_type}
                         providerOpeningHours={rawHours}
                         providerCost={item.estimated_cost}
-                        providerOfficialUrl={
-                          actions.find((a) => a.action_type === 'open_website')?.target_url
-                        }
-                        providerBookingUrl={
-                          actions.find((a) => a.action_type === 'reserve')?.target_url
-                        }
+                        providerOfficialUrl={hydrated.officialUrl}
+                        providerBookingUrl={hydrated.bookingUrl}
+                        providerPhone={hydrated.phone}
+                        providerCoordinates={hydrated.coordinates}
+                        providerSource={hydrated.providerSource}
+                        providerMetadata={hydrated.metadata}
                         hasOfficialActionAlready={hasWebsiteAction}
                         isAlternateLayout={idx % 2 === 1}
                         onInspectDestination={(dest) => setInspectedDestination(dest)}

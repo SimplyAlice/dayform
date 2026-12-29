@@ -293,16 +293,59 @@ class PlanItemRead(BaseModel):
     location: str | None
     position: int
     status: str = "planned"
+    source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    provider_source: str | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
-    def from_item(cls, item: PlanItem) -> PlanItemRead:
+    def from_item(cls, item: PlanItem, extra_places: list[object] | None = None) -> PlanItemRead:
         item_status_val = (
             item.status.value if hasattr(item.status, "value") else str(item.status)
         )
-        return cls(id=item.id, name=item.name, item_type=item.item_type, description=item.description,
-                   start_time=item.start_time, end_time=item.end_time, duration_minutes=item.duration_minutes,
-                   estimated_cost=item.estimated_cost, location=item.location, position=item.position,
-                   status=item_status_val)
+        matched = None
+        try:
+            from app.infrastructure.planning.openstreetmap_provider import (
+                lookup_known_place_or_activity,
+            )
+
+            matched = lookup_known_place_or_activity(
+                item.name,
+                item.location,
+                extra_places=extra_places,  # type: ignore[arg-type]
+            )
+        except ImportError:
+            matched = None
+
+        description = item.description or (
+            getattr(matched, "description", None) if matched is not None else None
+        )
+        source_url = getattr(matched, "source_url", None) if matched is not None else None
+        latitude = getattr(matched, "latitude", None) if matched is not None else None
+        longitude = getattr(matched, "longitude", None) if matched is not None else None
+        provider_source = getattr(matched, "source", None) if matched is not None else None
+        raw_meta = getattr(matched, "metadata", None) if matched is not None else None
+        metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+
+        return cls(
+            id=item.id,
+            name=item.name,
+            item_type=item.item_type,
+            description=description,
+            start_time=item.start_time,
+            end_time=item.end_time,
+            duration_minutes=item.duration_minutes,
+            estimated_cost=item.estimated_cost,
+            location=item.location,
+            position=item.position,
+            status=item_status_val,
+            source_url=source_url,
+            latitude=latitude,
+            longitude=longitude,
+            provider_source=provider_source,
+            metadata=metadata,
+        )
 
 
 class BudgetRead(BaseModel):
@@ -901,6 +944,12 @@ class PlanItemActionsRead(BaseModel):
     opening_hours: str | None = None
     address: str | None = None
     contact_hint: str | None = None
+    description: str | None = None
+    source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    provider_source: str | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
 
 
 class PlanActionsRead(BaseModel):
@@ -1402,6 +1451,12 @@ async def get_plan_actions(
                     opening_hours=item_acts.opening_hours,
                     address=item_acts.address,
                     contact_hint=item_acts.contact_hint,
+                    description=item_acts.description,
+                    source_url=item_acts.source_url,
+                    latitude=item_acts.latitude,
+                    longitude=item_acts.longitude,
+                    provider_source=item_acts.provider_source,
+                    metadata=dict(item_acts.metadata or {}),
                 )
                 for item_acts in actions_data.items
             ],

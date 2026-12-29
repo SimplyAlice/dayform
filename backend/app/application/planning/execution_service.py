@@ -50,6 +50,12 @@ class PlanItemActions:
     opening_hours: str | None = None
     address: str | None = None
     contact_hint: str | None = None
+    description: str | None = None
+    source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    provider_source: str | None = None
+    metadata: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,15 @@ class PlanExecutionService:
 
             matched_hours = getattr(matched_option, "opening_hours", None) if matched_option else None
             matched_address = (getattr(matched_option, "address", None) if matched_option else None) or item.location
+            matched_description = item.description or (
+                getattr(matched_option, "description", None) if matched_option else None
+            )
+            matched_source_url = getattr(matched_option, "source_url", None) if matched_option else None
+            matched_lat = getattr(matched_option, "latitude", None) if matched_option else None
+            matched_lng = getattr(matched_option, "longitude", None) if matched_option else None
+            matched_provider = getattr(matched_option, "source", None) if matched_option else None
+            raw_meta = getattr(matched_option, "metadata", None) if matched_option else None
+            matched_meta = dict(raw_meta) if isinstance(raw_meta, dict) and raw_meta else None
 
             item_actions_list.append(
                 PlanItemActions(
@@ -102,6 +117,12 @@ class PlanExecutionService:
                     opening_hours=matched_hours,
                     address=matched_address,
                     contact_hint=hint,
+                    description=matched_description,
+                    source_url=matched_source_url,
+                    latitude=matched_lat,
+                    longitude=matched_lng,
+                    provider_source=matched_provider,
+                    metadata=matched_meta,
                 )
             )
 
@@ -369,35 +390,58 @@ class PlanExecutionService:
         places: list[Place],
         activities: list[Activity],
     ) -> Place | Activity | None:
-        """Find the underlying Place or Activity matching the item."""
-        norm_name = item.name.strip().casefold()
+        """Resolve a saved plan item using the shared conservative venue matcher."""
+        del activities
+        try:
+            from app.infrastructure.planning.openstreetmap_provider import (
+                lookup_known_place_or_activity,
+            )
 
-        # Check places first
-        for p in places:
-            if p.name.strip().casefold() == norm_name:
-                return p
-
-        # Check activities
-        for a in activities:
-            if a.name.strip().casefold() == norm_name:
-                return a
-
-        # Substring matching fallback
-        for p in places:
-            if norm_name in p.name.strip().casefold() or p.name.strip().casefold() in norm_name:
-                return p
-        for a in activities:
-            if norm_name in a.name.strip().casefold() or a.name.strip().casefold() in norm_name:
-                return a
-
-        return None
+            return lookup_known_place_or_activity(
+                item.name,
+                item.location,
+                extra_places=places,
+            )
+        except ImportError:
+            return None
 
     async def _get_all_places(self) -> list[Place]:
+        known: list[Place] = []
+        seen: set[tuple[UUID, str, str]] = set()
+        provider = getattr(self._information, "_provider", None)
+        get_known = getattr(provider, "get_known_places", None)
+        if callable(get_known):
+            try:
+                for p in get_known():
+                    key = (
+                        p.id,
+                        p.name.strip().casefold(),
+                        (p.address or p.location or "").strip().casefold(),
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        known.append(p)
+            except Exception:
+                pass
         try:
-            from app.infrastructure.planning.openstreetmap_provider import PLACES_CATALOG
-            return list(PLACES_CATALOG)
+            from app.infrastructure.planning.openstreetmap_provider import (
+                COMMUNITY_VERIFIED_GAZETTEER,
+                PLACES_CATALOG,
+            )
+
+            for group in (PLACES_CATALOG, COMMUNITY_VERIFIED_GAZETTEER):
+                for p in group:
+                    key = (
+                        p.id,
+                        p.name.strip().casefold(),
+                        (p.address or p.location or "").strip().casefold(),
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        known.append(p)
         except ImportError:
-            return []
+            pass
+        return known
 
     async def _get_all_activities(self) -> list[Activity]:
         try:

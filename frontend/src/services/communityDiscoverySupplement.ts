@@ -418,14 +418,29 @@ export function recordFrontendPhotonThrottled(cooldownMs = 30_000): void {
   frontendPhotonCooldownUntil = Math.max(frontendPhotonCooldownUntil, Date.now() + cooldownMs);
 }
 
-async function queryBoundedOsmFallbackVenues(params: {
+/**
+ * Direct browser requests to public OpenStreetMap hosts (Photon, Nominatim, Overpass)
+ * fail with CORS/HTTP 403 and bypass backend rate-limiting. In browser runtime without
+ * an injected test `fetchImpl`, always disable direct external OSM calls.
+ */
+export function isDirectBrowserOsmDisallowed(explicitFetchImpl?: typeof fetch): boolean {
+  return explicitFetchImpl === undefined && typeof window !== 'undefined';
+}
+
+export async function queryBoundedOsmFallbackVenues(params: {
   lat: number;
   lng: number;
   localityLabel: string;
   radiusKm: number;
   theme: DiscoveryThemeSlug;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }): Promise<OverpassVenueItem[]> {
+  if (isDirectBrowserOsmDisallowed(params.fetchImpl)) {
+    return [];
+  }
+  const fetchImpl = params.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== 'function') return [];
   const { lat, lng, localityLabel, radiusKm, theme } = params;
   const dLat = radiusKm / 111;
   const dLng = radiusKm / 92;
@@ -485,7 +500,7 @@ async function queryBoundedOsmFallbackVenues(params: {
         limit: '10',
         lang: 'en',
       });
-      const res = await globalThis.fetch(`https://photon.komoot.io/api/?${sp.toString()}`, {
+      const res = await fetchImpl(`https://photon.komoot.io/api/?${sp.toString()}`, {
         method: 'GET',
         headers: buildOpenDataHeaders(),
         credentials: 'omit',
@@ -562,6 +577,9 @@ export async function queryOverpassCommunityVenues(params: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }): Promise<OverpassVenueItem[]> {
+  if (isDirectBrowserOsmDisallowed(params.fetchImpl)) {
+    return [];
+  }
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') return [];
 
@@ -725,6 +743,9 @@ export async function lookupFreeTextLocalityCoordinates(
   query: string,
   fetchImpl?: typeof fetch
 ): Promise<{ lat: number; lng: number; label: string } | null> {
+  if (isDirectBrowserOsmDisallowed(fetchImpl)) {
+    return null;
+  }
   const fn = fetchImpl ?? globalThis.fetch;
   if (typeof fn !== 'function' || !query.trim()) return null;
   const params = new URLSearchParams({

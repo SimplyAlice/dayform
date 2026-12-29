@@ -254,3 +254,66 @@ async def test_complete_and_uncomplete_item_progression(
 
     actions_after = await execution_service.get_plan_actions(test_user_id, fake_plan.id)
     assert actions_after.plan_status == PlanExecutionStatus.IN_PROGRESS.value
+
+
+@pytest.mark.asyncio
+async def test_get_plan_actions_rejects_substrings_and_conflicting_suburbs(
+    test_user_id: UUID,
+) -> None:
+    plan_id = uuid4()
+    items = [
+        # Negative cases: generic names, substring collisions, conflicting suburb
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Centre", item_type=PlanItemType.ACTIVITY, location="Cape Town", position=0),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Garden", item_type=PlanItemType.ACTIVITY, location="Cape Town", position=1),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="House", item_type=PlanItemType.FOOD, location="Cape Town", position=2),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Museum", item_type=PlanItemType.ACTIVITY, location="Cape Town", position=3),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Olympia Cafe Gardens", item_type=PlanItemType.FOOD, location="Gardens", position=4),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Kloof Street House", item_type=PlanItemType.FOOD, location="12 Main Road, Kalk Bay, Cape Town", position=5),
+        # Positive cases: exact gazetteer, exact catalog, explicit alias
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Isivivana Centre", item_type=PlanItemType.ACTIVITY, location="8 Mzala Street, Khayelitsha, Cape Town", position=6),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Guga S'Thebe Cultural Centre", item_type=PlanItemType.ACTIVITY, location="Langa, Cape Town", position=7),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Kloof Street House", item_type=PlanItemType.FOOD, location="30 Kloof St, Gardens, Cape Town", position=8),
+        PlanItem(id=uuid4(), plan_id=plan_id, name="Museum (Old Pass Court)", item_type=PlanItemType.ACTIVITY, location="Langa, Cape Town", position=9),
+    ]
+    plan = Plan(
+        id=plan_id,
+        user_id=test_user_id,
+        intention="Mixed verification plan",
+        title="Verification Plan",
+        status=PlanStatus.READY,
+        items=items,
+    )
+    svc = PlanExecutionService(
+        PlanningService(FakePlanRepository(plan)),
+        PlanningInformationService(FakeInformationProvider()),
+    )
+    result = await svc.get_plan_actions(test_user_id, plan_id)
+    by_key = {(i.item_name, i.item_id): i for i in result.items}
+
+    for neg_item in items[:6]:
+        act = by_key[(neg_item.name, neg_item.id)]
+        assert act.description is None, f"Unexpected description on {neg_item.name!r}"
+        assert act.source_url is None, f"Unexpected source_url on {neg_item.name!r}"
+        assert act.latitude is None, f"Unexpected latitude on {neg_item.name!r}"
+        assert act.longitude is None, f"Unexpected longitude on {neg_item.name!r}"
+        assert act.provider_source is None, f"Unexpected provider_source on {neg_item.name!r}"
+        assert act.metadata is None, f"Unexpected metadata on {neg_item.name!r}"
+        assert act.opening_hours is None, f"Unexpected opening_hours on {neg_item.name!r}"
+
+    isivivana_act = by_key[("Isivivana Centre", items[6].id)]
+    assert isivivana_act.source_url == "https://isivivanacentre.org.za"
+    assert isivivana_act.metadata is not None
+    assert "Bertha Movie House" in isivivana_act.metadata["schedule_note"]
+
+    guga_act = by_key[("Guga S'Thebe Cultural Centre", items[7].id)]
+    assert guga_act.source_url == "https://www.openstreetmap.org/way/561817993"
+    assert guga_act.metadata is not None
+
+    kloof_act = by_key[("Kloof Street House", items[8].id)]
+    assert kloof_act.source_url == "https://www.kloofstreethouse.co.za/"
+    assert kloof_act.opening_hours == "Daily 12:00-23:00"
+
+    alias_act = by_key[("Museum (Old Pass Court)", items[9].id)]
+    assert alias_act.source_url == "https://www.openstreetmap.org/way/724305882"
+    assert alias_act.metadata is not None
+    assert alias_act.metadata["suburb"] == "Langa"

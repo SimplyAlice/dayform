@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { PlanRead } from '../types/planning';
 import { listPlans, updatePlan, deletePlan } from '../api/planning';
+import { removePlanFromSavedList } from '../utils/planLibraryState';
 import { QUICK_INSPIRATION_CARDS, resolveEditorialMood } from '../utils/editorialMedia';
 import {
   IconClock,
@@ -20,6 +21,7 @@ interface PlanLibraryProps {
   onNewPlan: () => void;
   onStartWithPrompt?: (prompt: string) => void;
   onPlansCountChange?: (count: number) => void;
+  onPlanDeleted?: (planId: string, remainingCount: number) => void;
 }
 
 export const PlanLibrary: React.FC<PlanLibraryProps> = ({
@@ -27,7 +29,12 @@ export const PlanLibrary: React.FC<PlanLibraryProps> = ({
   onNewPlan,
   onStartWithPrompt,
   onPlansCountChange,
+  onPlanDeleted,
 }) => {
+  const onPlansCountChangeRef = useRef(onPlansCountChange);
+  useEffect(() => {
+    onPlansCountChangeRef.current = onPlansCountChange;
+  }, [onPlansCountChange]);
   const [plans, setPlans] = useState<PlanRead[]>([]);
   const [loading, setLoading] = useState(true);
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -56,7 +63,7 @@ export const PlanLibrary: React.FC<PlanLibraryProps> = ({
           return tA - tB;
         });
         setPlans(sorted);
-        onPlansCountChange?.(sorted.length);
+        onPlansCountChangeRef.current?.(sorted.length);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -70,7 +77,7 @@ export const PlanLibrary: React.FC<PlanLibraryProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [onPlansCountChange]);
+  }, []);
 
   useEffect(() => {
     const handleDocumentClick = (e: MouseEvent) => {
@@ -152,12 +159,11 @@ export const PlanLibrary: React.FC<PlanLibraryProps> = ({
     setError(null);
     try {
       await deletePlan(planId);
-      setPlans((prev) => {
-        const next = prev.filter((p) => p.id !== planId);
-        onPlansCountChange?.(next.length);
-        return next;
-      });
+      const nextPlans = removePlanFromSavedList(plans, planId);
+      setPlans(nextPlans);
       setConfirmDeletePlanId(null);
+      onPlanDeleted?.(planId, nextPlans.length);
+      onPlansCountChangeRef.current?.(nextPlans.length);
     } catch (err) {
       console.error('Failed to delete plan:', err);
       setError('Could not delete plan. Please try again.');

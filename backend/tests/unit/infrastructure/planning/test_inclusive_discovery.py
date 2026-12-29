@@ -638,3 +638,246 @@ def test_activity_read_metadata_serialization_and_default_empty_dict() -> None:
         "provider": "community",
     }
     assert items[1]["metadata"] == {}
+
+
+@pytest.mark.asyncio
+async def test_isivivana_saved_item_and_actions_preserve_guidance_metadata_and_legacy_compatibility() -> None:
+    from uuid import uuid4
+
+    from app.api.v1.planning.router import PlanItemRead
+    from app.application.planning.execution_service import PlanExecutionService
+    from app.application.planning.selection_service import PlanSelectionService
+    from app.domain.entities.planning.context import PlanningContext
+    from app.domain.entities.planning.decision import CandidateType
+    from app.domain.entities.planning.plan import Plan
+    from app.domain.entities.planning.plan_item import PlanItem, PlanItemType
+    from app.infrastructure.planning.openstreetmap_provider import COMMUNITY_VERIFIED_GAZETTEER
+
+    isivivana = next(p for p in COMMUNITY_VERIFIED_GAZETTEER if p.name == "Isivivana Centre")
+    owner_id = uuid4()
+    plan_id = uuid4()
+    plan = Plan(
+        id=plan_id,
+        user_id=owner_id,
+        intention="Visit Khayelitsha",
+        context=PlanningContext(plan_id=plan_id, location="Khayelitsha", group_size=2),
+    )
+    saved_items: list[PlanItem] = []
+
+    class _StubPlanService:
+        async def get_plan(self, user_id, plan_id):  # type: ignore[no-untyped-def]
+            assert user_id == owner_id
+            assert plan_id == plan.id
+            return Plan(
+                id=plan.id,
+                user_id=owner_id,
+                intention=plan.intention,
+                context=plan.context,
+                items=list(saved_items),
+            )
+
+        async def add_item(self, user_id, plan_id, item):  # type: ignore[no-untyped-def]
+            assert user_id == owner_id
+            assert plan_id == plan.id
+            saved_items.append(item)
+            return item
+
+    info_provider = OpenStreetMapInformationProvider(enable_network=False)
+    info_service = PlanningInformationService(info_provider)
+    selection = PlanSelectionService(_StubPlanService(), info_service)  # type: ignore[arg-type]
+
+    selected_item = await selection.select_option(
+        owner_id,
+        plan.id,
+        isivivana.id,
+        CandidateType.PLACE,
+    )
+    assert selected_item.description is not None
+    assert "Bertha Movie House" in selected_item.description
+
+    execution = PlanExecutionService(_StubPlanService(), info_service)  # type: ignore[arg-type]
+    actions_result = await execution.get_plan_actions(owner_id, plan.id)
+    assert len(actions_result.items) == 1
+    item_actions = actions_result.items[0]
+    assert item_actions.source_url == "https://isivivanacentre.org.za"
+    assert item_actions.latitude == pytest.approx(-34.0491)
+    assert item_actions.longitude == pytest.approx(18.6736)
+    assert item_actions.provider_source == "community_open_data"
+    assert item_actions.metadata is not None
+    assert "Bertha Movie House" in item_actions.metadata["schedule_note"]
+
+    # Legacy saved item with description=None still hydrates community metadata cleanly
+    legacy_item = PlanItem(
+        plan_id=plan.id,
+        name="Isivivana Centre",
+        item_type=PlanItemType.ACTIVITY,
+        description=None,
+        location="8 Mzala Street, Khayelitsha, Cape Town",
+        position=0,
+    )
+    legacy_read = PlanItemRead.from_item(legacy_item)
+    assert legacy_read.description is not None
+    assert "Bertha Movie House" in legacy_read.description
+    assert legacy_read.source_url == "https://isivivanacentre.org.za"
+    assert "Bertha Movie House" in legacy_read.metadata["schedule_note"]
+
+    # Unknown custom stop without metadata remains clean with empty dict
+    custom_item = PlanItem(
+        plan_id=plan.id,
+        name="Custom Private Gathering Spot",
+        item_type=PlanItemType.OTHER,
+        description=None,
+        location="Cape Town",
+        position=1,
+    )
+    custom_read = PlanItemRead.from_item(custom_item)
+    assert custom_read.metadata == {}
+    assert custom_read.source_url is None
+    assert custom_read.latitude is None
+    assert custom_read.longitude is None
+
+
+def test_lookup_known_place_or_activity_rejects_substrings_and_disambiguates_localities() -> None:
+    from uuid import uuid4
+
+    from app.api.v1.planning.router import PlanItemRead
+    from app.domain.entities.planning.information import Place
+    from app.domain.entities.planning.plan_item import PlanItem, PlanItemType
+    from app.infrastructure.planning.openstreetmap_provider import (
+        lookup_known_place_or_activity,
+    )
+
+    plan_id = uuid4()
+
+    # 1. Generic words, partial substrings, and unrelated venues must NOT inherit metadata
+    for unrelated_name in (
+        "Centre",
+        "Garden",
+        "House",
+        "Museum",
+        "Olympia Cafe Gardens",
+        "Private Courtyard Studio",
+    ):
+        assert lookup_known_place_or_activity(unrelated_name, "Cape Town") is None
+        item = PlanItem(
+            plan_id=plan_id,
+            name=unrelated_name,
+            item_type=PlanItemType.ACTIVITY,
+            description=None,
+            location="Cape Town",
+            position=0,
+        )
+        read = PlanItemRead.from_item(item)
+        assert read.metadata == {}, f"Unexpected metadata inherited for {unrelated_name!r}"
+        assert read.source_url is None
+        assert read.latitude is None
+        assert read.longitude is None
+        assert read.description is None
+
+    # 2. Exact matches with matching suburb, omitted location, or generic city/country labels
+    isivivana = lookup_known_place_or_activity("Isivivana Centre", "Khayelitsha")
+    assert isivivana is not None
+    assert isivivana.name == "Isivivana Centre"
+    assert lookup_known_place_or_activity("Isivivana Centre", None) is isivivana
+    assert lookup_known_place_or_activity("Isivivana Centre", "Cape Town") is isivivana
+    assert lookup_known_place_or_activity("Isivivana Centre", "South Africa") is isivivana
+    assert lookup_known_place_or_activity("Isivivana Centre", "Western Cape") is isivivana
+
+    guga = lookup_known_place_or_activity("Guga S'Thebe Cultural Centre", "Langa")
+    assert guga is not None
+    assert guga.name == "Guga S'Thebe Cultural Centre"
+
+    kloof = lookup_known_place_or_activity("Kloof Street House", "30 Kloof St, Gardens, Cape Town")
+    assert kloof is not None
+    assert kloof.name == "Kloof Street House"
+
+    # 3. Single exact match with a clearly conflicting known suburb must be rejected
+    assert (
+        lookup_known_place_or_activity("Kloof Street House", "12 Main Road, Kalk Bay, Cape Town")
+        is None
+    )
+    assert (
+        lookup_known_place_or_activity("Isivivana Centre", "10 Kloof Street, Gardens, Cape Town")
+        is None
+    )
+    olympia_kalk_bay = Place(
+        id=uuid4(),
+        name="Olympia Cafe",
+        location="Kalk Bay",
+        category=InformationCategory.FOOD,
+        description="Harbour bakery in Kalk Bay.",
+        address="134 Main Road, Kalk Bay, Cape Town",
+        latitude=-34.1282,
+        longitude=18.4480,
+        source="openstreetmap",
+        source_url="https://example.org/olympia-kalk-bay",
+        metadata={"suburb": "Kalk Bay"},
+    )
+    assert (
+        lookup_known_place_or_activity(
+            "Olympia Cafe",
+            "95 Kloof Street, Gardens, Cape Town",
+            extra_places=[olympia_kalk_bay],
+        )
+        is None
+    )
+    assert (
+        lookup_known_place_or_activity(
+            "Olympia Cafe Gardens",
+            "95 Kloof Street, Gardens, Cape Town",
+            extra_places=[olympia_kalk_bay],
+        )
+        is None
+    )
+    assert (
+        lookup_known_place_or_activity(
+            "Olympia Cafe",
+            "134 Main Road, Kalk Bay, Cape Town",
+            extra_places=[olympia_kalk_bay],
+        )
+        is olympia_kalk_bay
+    )
+
+    # 4. Explicit structured metadata.alt_name alias succeeds
+    langa_alias = lookup_known_place_or_activity("Museum (Old Pass Court)", "Langa")
+    assert langa_alias is not None
+    assert langa_alias.name == "Langa Heritage Museum"
+
+    # 5. Ambiguous exact names in different localities disambiguate only with locality
+    roastery_kalk_bay = Place(
+        id=uuid4(),
+        name="Harbour Roastery",
+        location="Kalk Bay",
+        category=InformationCategory.FOOD,
+        description="Coffee roastery in Kalk Bay.",
+        address="12 Main Road, Kalk Bay, Cape Town",
+        latitude=-34.1281,
+        longitude=18.4485,
+        source="openstreetmap",
+        source_url="https://example.org/kalk-bay",
+        metadata={"suburb": "Kalk Bay"},
+    )
+    roastery_gardens = Place(
+        id=uuid4(),
+        name="Harbour Roastery",
+        location="Gardens",
+        category=InformationCategory.FOOD,
+        description="Coffee roastery in Gardens.",
+        address="45 Kloof Street, Gardens, Cape Town",
+        latitude=-33.9310,
+        longitude=18.4105,
+        source="openstreetmap",
+        source_url="https://example.org/gardens",
+        metadata={"suburb": "Gardens"},
+    )
+    extra = [roastery_kalk_bay, roastery_gardens]
+
+    matched_kb = lookup_known_place_or_activity("Harbour Roastery", "Kalk Bay, Cape Town", extra_places=extra)
+    assert matched_kb is roastery_kalk_bay
+
+    matched_gardens = lookup_known_place_or_activity("Harbour Roastery", "Gardens", extra_places=extra)
+    assert matched_gardens is roastery_gardens
+
+    # Ambiguous / missing locality must return None rather than guessing
+    assert lookup_known_place_or_activity("Harbour Roastery", None, extra_places=extra) is None
+    assert lookup_known_place_or_activity("Harbour Roastery", "Cape Town", extra_places=extra) is None

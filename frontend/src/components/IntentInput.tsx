@@ -26,6 +26,9 @@ export interface IntentBriefSeed {
   openDecisionStep?: boolean;
 }
 
+export const ORIGIN_INPUT_PLACEHOLDER = 'e.g. Observatory, CBD';
+export const DESTINATION_INPUT_PLACEHOLDER = 'e.g. Gardens, Kalk Bay';
+
 export interface IntentInputHandle {
   focus: () => void;
   setIntent: (text: string) => void;
@@ -380,7 +383,7 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                           id="composer-origin-input"
                           type="text"
                           className="df-loc-compact-input"
-                          placeholder="Where are you starting? (e.g. Observatory)"
+                          placeholder={ORIGIN_INPUT_PLACEHOLDER}
                           value={originDraft}
                           onChange={(e) => setOriginDraft(e.target.value)}
                           disabled={isLoading || isLocating}
@@ -415,7 +418,7 @@ export const IntentInput = forwardRef<IntentInputHandle, IntentInputProps>(
                           type="text"
                           list="df-cape-town-areas-list"
                           className="df-loc-compact-input"
-                          placeholder="Where do you want to go? (e.g. Gardens, Kalk Bay)"
+                          placeholder={DESTINATION_INPUT_PLACEHOLDER}
                           value={destinationDraft}
                           onChange={(e) => {
                             setDestinationDraft(e.target.value);

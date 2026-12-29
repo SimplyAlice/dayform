@@ -7,6 +7,7 @@ import { normalizePlaceIdentity } from '../data/destinationMatcher.ts';
 import {
   DISCOVERY_THEME_OPTIONS,
   acquireFrontendPhotonSlot,
+  isDirectBrowserOsmDisallowed,
   lookupFreeTextLocalityCoordinates,
   matchCommunityGazetteer,
   queryOverpassCommunityVenues,
@@ -941,10 +942,13 @@ async function executeLiveDiscoverySearch(
 
     // 2. OpenStreetMap search via Photon (free, CORS-enabled OSM geocoder).
     // Runs directly when Nominatim is not invoked or yielded sparse results.
-    // 2. Paced, circuit-breaker-protected Photon fallback ONLY when backend is
-    //    unreachable or in standalone Node/offline mode (never when backend returned 200 OK).
+    // 2. Paced, circuit-breaker-protected Photon fallback ONLY in standalone
+    //    Node/offline mode (never in browser runtime and never when backend returned 200 OK).
+    const allowDirectExternalOsm =
+      !backendConfigured && !isDirectBrowserOsmDisallowed(params.fetchImpl);
     const shouldQueryPhoton =
       params.fetchImpl === undefined &&
+      allowDirectExternalOsm &&
       !backendOk &&
       (!canCallNominatimDirectly || dynamicResults.length < 3);
     if (shouldQueryPhoton && (rawQuery || catHint || locality || region !== 'all')) {
@@ -1059,11 +1063,11 @@ async function executeLiveDiscoverySearch(
       }
     }
 
-    // Tertiary Overpass / bounded spatial fallback ONLY in standalone/offline mode
-    // when browsing a community or theme with empty free-text query (uses local
-    // centroid lookup to avoid extra Photon geocoder calls).
+    // Tertiary Overpass / bounded spatial fallback ONLY in standalone/offline Node mode
+    // when browsing a community or theme with empty free-text query (never in browser).
     if (
       params.fetchImpl === undefined &&
+      allowDirectExternalOsm &&
       !backendOk &&
       !rawQuery &&
       lastErrorStatus !== 'throttled' &&

@@ -22,6 +22,9 @@ export const WORKSPACE_STORAGE_KEY = 'dayform_workspace_state_v1';
 export const LEGACY_WORKSPACE_KEYS = ['dayform_workspace_state', 'dayform_active_plan'] as const;
 export const WORKSPACE_SCHEMA_VERSION = 1;
 
+/** Versioned localStorage key for non-sensitive saved-stop metadata snapshots. */
+export const SAVED_PLAN_STOPS_STORAGE_KEY = 'dayform_saved_plan_stops_v1';
+
 /** Maximum age for persisted active workspace draft state (7 days). */
 export const MAX_WORKSPACE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -554,6 +557,7 @@ export function savePersistedWorkspaceState(
 export function clearPersistedWorkspaceState(storage: StorageLike | null = getDefaultStorage()): void {
   if (!storage) return;
   safeRemoveItem(WORKSPACE_STORAGE_KEY, storage);
+  safeRemoveItem(SAVED_PLAN_STOPS_STORAGE_KEY, storage);
   for (const legacyKey of LEGACY_WORKSPACE_KEYS) {
     safeRemoveItem(legacyKey, storage);
   }

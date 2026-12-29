@@ -21,7 +21,7 @@
 
 .df-loc-field-card {
   border-radius: 14px;
-  padding: 9px 12px;
+  padding: 8px 11px;
   border: 1px solid rgba(24, 54, 41, 0.15);
   display: flex;
   flex-direction: column;
@@ -82,16 +82,18 @@
   outline: none;
   background: transparent;
   font-family: var(--font-sans);
-  font-size: 0.86rem;
+  font-size: 0.85rem;
   font-weight: 500;
   color: var(--df-charcoal);
   padding: 2px 0;
   min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .df-loc-compact-input::placeholder {
   color: var(--text-tertiary);
   font-weight: 400;
+  text-overflow: ellipsis;
 }
 
 .df-loc-route-connector {

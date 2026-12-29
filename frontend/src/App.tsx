@@ -41,6 +41,15 @@ import {
   loadPersistedWorkspaceState,
   savePersistedWorkspaceState,
 } from './utils/persistedState';
+import {
+  deleteSavedPlanStopSnapshots,
+  saveSavedPlanStopSnapshots,
+} from './utils/savedStopMetadata';
+import {
+  createLatestRequestTracker,
+  removePlanFromSavedList,
+  shouldClearActivePlanAfterDeletion,
+} from './utils/planLibraryState';
 import type {
   DecisionCandidateRead,
   InformationCategory,
@@ -89,10 +98,25 @@ export const App: React.FC = () => {
 
   const [savedPlans, setSavedPlans] = useState<PlanRead[]>([]);
   const [isLoadingSavedPlans, setIsLoadingSavedPlans] = useState<boolean>(true);
+  const savedPlansTrackerRef = useRef(createLatestRequestTracker());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const tracker = savedPlansTrackerRef.current;
+    return () => {
+      isMountedRef.current = false;
+      tracker.invalidate();
+    };
+  }, []);
 
   const refreshSavedPlans = useCallback(async () => {
+    const requestSeq = savedPlansTrackerRef.current.next();
     try {
       const data = await listPlans();
+      if (!isMountedRef.current || !savedPlansTrackerRef.current.isLatest(requestSeq)) {
+        return;
+      }
       const safeList = Array.isArray(data)
         ? data.filter((p): p is PlanRead => Boolean(p && typeof p.id === 'string'))
         : [];
@@ -105,7 +129,9 @@ export const App: React.FC = () => {
     } catch {
       // Non-blocking on home screen if backend is warming up
     } finally {
-      setIsLoadingSavedPlans(false);
+      if (isMountedRef.current && savedPlansTrackerRef.current.isLatest(requestSeq)) {
+        setIsLoadingSavedPlans(false);
+      }
     }
   }, []);
 
@@ -608,6 +634,11 @@ export const App: React.FC = () => {
 
       // Refresh plan from database (GET /api/v1/planning/plans/{plan_id})
       const refreshed = await getPlan(currentPlan.id);
+      const confirmedCandidates =
+        scheduledItems && scheduledItems.length > 0
+          ? scheduledItems.map((si) => si.candidate)
+          : selectedCandidates;
+      saveSavedPlanStopSnapshots(refreshed.id, confirmedCandidates);
       setCurrentPlan(refreshed);
       setIsConfirmed(true);
       void refreshSavedPlans();
@@ -715,6 +746,47 @@ export const App: React.FC = () => {
           },
         }
       : currentPlan;
+
+  const savedPlansCountRef = useRef(savedPlans.length);
+  useEffect(() => {
+    savedPlansCountRef.current = savedPlans.length;
+  }, [savedPlans.length]);
+
+  const handleLibraryCountChange = useCallback(
+    (count: number) => {
+      if (count !== savedPlansCountRef.current) {
+        void refreshSavedPlans();
+      }
+    },
+    [refreshSavedPlans]
+  );
+
+  const handleSavedPlanDeleted = useCallback(
+    (deletedPlanId: string) => {
+      // Invalidate any pre-delete in-flight listPlans() response so it cannot
+      // overwrite the decremented badge count with stale data.
+      savedPlansTrackerRef.current.invalidate();
+      setSavedPlans((prev) => {
+        const next = removePlanFromSavedList(prev, deletedPlanId);
+        savedPlansCountRef.current = next.length;
+        return next;
+      });
+      deleteSavedPlanStopSnapshots(deletedPlanId);
+      if (shouldClearActivePlanAfterDeletion(currentPlan?.id, deletedPlanId)) {
+        clearPersistedWorkspaceState();
+        setCurrentPlan(null);
+        setProposedItinerary(null);
+        setCandidates([]);
+        setIsConfirmed(false);
+        setIsAdaptationReview(false);
+        setProposedAdaptation(null);
+        setLastDraftProposedItems(undefined);
+        setSubmittedIntent('');
+      }
+      void refreshSavedPlans();
+    },
+    [currentPlan?.id, refreshSavedPlans]
+  );
 
   const handleLoadSuggestionIntoComposer = useCallback(
     (promptText: string) => {
@@ -1089,11 +1161,8 @@ export const App: React.FC = () => {
               onOpenPlan={handleOpenSavedPlan}
               onNewPlan={handleStartNew}
               onStartWithPrompt={handleLoadSuggestionIntoComposer}
-              onPlansCountChange={(count) => {
-                if (count !== savedPlans.length) {
-                  void refreshSavedPlans();
-                }
-              }}
+              onPlansCountChange={handleLibraryCountChange}
+              onPlanDeleted={handleSavedPlanDeleted}
             />
           </div>
         )}

@@ -58,6 +58,7 @@ class PlanSelectionService:
             candidate,
             plan_id=plan_id,
             position=position if position is not None else _next_position(plan.items),
+            description=candidate.description,
             start_time=start_time,
             end_time=end_time,
         )

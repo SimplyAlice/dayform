@@ -780,3 +780,583 @@ test('abandoned slow backend request cannot overwrite a newer search result', as
     globalThis.fetch = originalFetch;
   }
 });
+
+test('browser runtime never emits direct Photon, Nominatim, or Overpass requests during enrichment or discovery', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { lookupFreeTextLocalityCoordinates, isDirectBrowserOsmDisallowed } = await import(
+    '../services/communityDiscoverySupplement.ts'
+  );
+  const { lookupOpenStreetMapPlaceFacts } = await import('../services/dynamicImageService.ts');
+
+  clearDynamicMediaCacheForTests();
+  clearLiveDiscoveryCacheForTests();
+
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  (globalThis as { window?: unknown }).window = {};
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/planning/options/discover')) {
+      return new Response(
+        JSON.stringify({
+          data_source: 'openstreetmap',
+          is_live: true,
+          provider_status: 'ok',
+          items: [
+            {
+              id: '88888888-8888-4888-8888-888888888888',
+              name: 'INK BOX ART Gallery',
+              location: 'Kalk Bay',
+              category: 'culture',
+              description: 'Independent gallery in Kalk Bay.',
+              source: 'openstreetmap',
+              address: '88 Main Road, Kalk Bay, Cape Town',
+              latitude: -34.1286,
+              longitude: 18.4481,
+              source_url: 'https://www.openstreetmap.org/node/12345',
+              metadata: {
+                suburb: 'Kalk Bay',
+                osm_id: 'node/12345',
+                osm_type: 'gallery',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ query: { pages: {} }, entities: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    assert.equal(isDirectBrowserOsmDisallowed(undefined), true);
+    assert.equal(isDirectBrowserOsmDisallowed(globalThis.fetch), false);
+
+    // 1. Direct OSM helper calls in browser mode must be blocked
+    const ov = await queryOverpassCommunityVenues({
+      lat: -34.04,
+      lng: 18.66,
+      localityLabel: 'Khayelitsha',
+    });
+    assert.deepEqual(ov, []);
+
+    const loc = await lookupFreeTextLocalityCoordinates('Khayelitsha');
+    assert.equal(loc, null);
+
+    // 2. Backend-mediated lookupOpenStreetMapPlaceFacts works without Photon/Nominatim
+    const facts = await lookupOpenStreetMapPlaceFacts({
+      name: 'INK BOX ART Gallery',
+      locality: 'Kalk Bay',
+      apiBaseUrl: 'http://qa.local/api/v1',
+    });
+    assert.ok(facts);
+    assert.equal(facts!.neighbourhood, 'Kalk Bay');
+    assert.equal(facts!.osmId, 'node/12345');
+
+    // 3. enrichDestinationAsync for all QA-flagged stops makes zero direct OSM calls
+    for (const stop of [
+      { name: 'Langa Heritage Museum', location: 'Langa' },
+      { name: 'Gugulethu Seven Memorial', location: 'Gugulethu' },
+      { name: 'INK BOX ART Gallery', location: 'Kalk Bay' },
+      { name: 'Isivivana Centre', location: 'Khayelitsha' },
+      { name: 'Rands Cape Town', location: 'Khayelitsha' },
+    ]) {
+      await enrichDestinationAsync(
+        { name: stop.name, location: stop.location, providerSource: 'openstreetmap' },
+        CAPE_TOWN_DESTINATIONS,
+        { apiBaseUrl: 'http://qa.local/api/v1' }
+      );
+    }
+
+    const forbidden = requestedUrls.filter(
+      (u) =>
+        u.includes('photon.komoot.io') ||
+        u.includes('nominatim.openstreetmap.org') ||
+        u.includes('overpass-api.de')
+    );
+    assert.deepEqual(forbidden, [], `Unexpected direct browser OSM calls: ${forbidden.join(', ')}`);
+
+    // 4. Verify composer placeholders remain concise and non-duplicated
+    const intentSource = readFileSync(
+      new URL('../components/IntentInput.tsx', import.meta.url),
+      'utf-8'
+    );
+    const originMatch = intentSource.match(/ORIGIN_INPUT_PLACEHOLDER\s*=\s*'([^']+)'/);
+    const destMatch = intentSource.match(/DESTINATION_INPUT_PLACEHOLDER\s*=\s*'([^']+)'/);
+    assert.ok(originMatch && originMatch[1].length <= 24);
+    assert.ok(destMatch && destMatch[1].length <= 24);
+    assert.doesNotMatch(originMatch![1], /where are you starting/i);
+    assert.doesNotMatch(destMatch![1], /where do you want to go/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('saved itinerary hydration preserves Isivivana Centre venue guidance and never overwrites with generic fallback', async () => {
+  const {
+    hydrateSavedStopEnrichment,
+    saveSavedPlanStopSnapshots,
+    loadSavedPlanStopSnapshots,
+    deleteSavedPlanStopSnapshots,
+  } = await import('./savedStopMetadata.ts');
+
+  clearDynamicMediaCacheForTests();
+
+  // In-memory Storage stub for snapshot persistence testing
+  const store = new Map<string, string>();
+  const memoryStorage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (idx: number) => Array.from(store.keys())[idx] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  } as Storage;
+
+  // Legacy saved item with null description and no metadata from backend
+  const legacyItem = {
+    id: 'item-isivivana-1',
+    name: 'Isivivana Centre',
+    item_type: 'activity' as const,
+    description: null,
+    start_time: null,
+    end_time: null,
+    duration_minutes: 90,
+    estimated_cost: null,
+    location: '8 Mzala Street, Khayelitsha, Cape Town',
+    position: 0,
+  };
+
+  // 1. Hydrates cleanly even before `/actions` responds (zero-network gazetteer fallback)
+  const hydratedLegacy = hydrateSavedStopEnrichment(legacyItem, null, null);
+  assert.ok(hydratedLegacy.metadata?.schedule_note);
+  assert.match(hydratedLegacy.metadata!.schedule_note, /Bertha Movie House/i);
+  assert.equal(hydratedLegacy.officialUrl, 'https://isivivanacentre.org.za');
+  assert.deepEqual(hydratedLegacy.coordinates, { lat: -34.0491, lng: 18.6736 });
+
+  const resolvedImmediate = resolveDestinationImmediate(
+    {
+      optionId: legacyItem.id,
+      name: legacyItem.name,
+      location: legacyItem.location,
+      address: hydratedLegacy.address,
+      description: hydratedLegacy.description,
+      coordinates: hydratedLegacy.coordinates,
+      officialUrl: hydratedLegacy.officialUrl,
+      officialGuidanceNote: hydratedLegacy.metadata?.schedule_note,
+      officialGuidanceSource: hydratedLegacy.officialUrl,
+      providerSource: hydratedLegacy.providerSource,
+    },
+    CAPE_TOWN_DESTINATIONS
+  );
+  assert.equal(resolvedImmediate.destination.subcategory, 'Community & Cultural Centre');
+  assert.equal(resolvedImmediate.visitorContext?.visitModeCategory, 'community_arranged');
+  assert.equal(resolvedImmediate.contextualGuidance?.typicalDurationLabel, '1–2 hrs (typical)');
+  assert.match(resolvedImmediate.visitorContext?.officialGuidanceNote || '', /Bertha Movie House/i);
+
+  // 2. Empty/failing async enrichment MUST NOT overwrite saved guidance with generic fallback
+  const afterFailedEnrich = await enrichDestinationAsync(
+    {
+      optionId: legacyItem.id,
+      name: legacyItem.name,
+      location: legacyItem.location,
+      address: hydratedLegacy.address,
+      description: hydratedLegacy.description,
+      coordinates: hydratedLegacy.coordinates,
+      officialUrl: hydratedLegacy.officialUrl,
+      officialGuidanceNote: hydratedLegacy.metadata?.schedule_note,
+      officialGuidanceSource: hydratedLegacy.officialUrl,
+      providerSource: hydratedLegacy.providerSource,
+    },
+    CAPE_TOWN_DESTINATIONS,
+    {
+      fetchImpl: (async () => new Response('', { status: 503 })) as typeof fetch,
+      apiBaseUrl: 'http://qa.local/api/v1',
+    }
+  );
+  assert.equal(afterFailedEnrich.visitorContext?.visitModeCategory, 'community_arranged');
+  assert.match(afterFailedEnrich.visitorContext?.officialGuidanceNote || '', /Bertha Movie House/i);
+  assert.doesNotMatch(
+    afterFailedEnrich.visitorContext?.visitMode || '',
+    /Visitor access details unavailable/i
+  );
+
+  // 3. Local saved-plan stop snapshots retain dynamic OSM stop metadata across restarts
+  saveSavedPlanStopSnapshots(
+    'plan-dyn-1',
+    [
+      {
+        option_id: 'opt-ink-box',
+        option_type: 'place',
+        name: 'INK BOX ART Gallery',
+        is_eligible: true,
+        score: 0.9,
+        reasons: [],
+        category: 'culture',
+        cost: null,
+        duration_minutes: 60,
+        location: 'Kalk Bay',
+        source: 'openstreetmap',
+        address: '88 Main Road, Kalk Bay, Cape Town',
+        latitude: -34.1286,
+        longitude: 18.4481,
+        metadata: {
+          suburb: 'Kalk Bay',
+          schedule_note: 'Call ahead for exhibition openings.',
+        },
+      },
+    ],
+    memoryStorage
+  );
+  const loaded = loadSavedPlanStopSnapshots('plan-dyn-1', memoryStorage);
+  assert.ok(loaded['ink box art gallery']);
+  assert.equal(loaded['ink box art gallery'].metadata?.schedule_note, 'Call ahead for exhibition openings.');
+
+  deleteSavedPlanStopSnapshots('plan-dyn-1', memoryStorage);
+  assert.deepEqual(loadSavedPlanStopSnapshots('plan-dyn-1', memoryStorage), {});
+});
+
+test('plan library deletion helpers decrement saved count immediately only on confirmed deletion', async () => {
+  const { removePlanFromSavedList, shouldClearActivePlanAfterDeletion } = await import(
+    './planLibraryState.ts'
+  );
+  const mockPlans = [
+    { id: 'plan-1', intention: 'First', title: 'First', status: 'draft' as const, created_at: '', updated_at: '', context: null, constraints: [], items: [], budget: { budget_maximum: null, total_planned_cost: 0, remaining_budget: null, is_over_budget: false } },
+    { id: 'plan-2', intention: 'Second', title: 'Second', status: 'draft' as const, created_at: '', updated_at: '', context: null, constraints: [], items: [], budget: { budget_maximum: null, total_planned_cost: 0, remaining_budget: null, is_over_budget: false } },
+  ];
+
+  const afterDelete = removePlanFromSavedList(mockPlans, 'plan-1');
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, 'plan-2');
+  assert.equal(shouldClearActivePlanAfterDeletion('plan-1', 'plan-1'), true);
+  assert.equal(shouldClearActivePlanAfterDeletion('plan-2', 'plan-1'), false);
+  assert.equal(shouldClearActivePlanAfterDeletion(null, 'plan-1'), false);
+});
+
+test('saved metadata priority, session isolation, rotation, workspace reset, and malformed storage handling', async () => {
+  const {
+    SAVED_PLAN_STOPS_STORAGE_KEY,
+    hydrateSavedStopEnrichment,
+    saveSavedPlanStopSnapshots,
+    loadSavedPlanStopSnapshots,
+    pruneSavedPlanStopSnapshotsForUser,
+  } = await import('./savedStopMetadata.ts');
+  const {
+    AUTH_STORAGE_KEY,
+    WORKSPACE_STORAGE_KEY,
+    clearPersistedWorkspaceState,
+  } = await import('./persistedState.ts');
+
+  const makeJwt = (sub: string) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })
+    ).toString('base64url');
+    return `${header}.${payload}.sig`;
+  };
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+
+  const setActiveUser = (userId: string) => {
+    const token = makeJwt(userId);
+    store.set(
+      AUTH_STORAGE_KEY,
+      JSON.stringify({ version: 1, accessToken: token, refreshToken: null, updatedAt: Date.now() })
+    );
+    return token;
+  };
+
+  // 1. Backend `item.location` and `itemActions.address` override stale local snapshot address
+  const backendItem = {
+    id: 'item-1',
+    name: 'Ink Box Art Gallery',
+    item_type: 'activity' as const,
+    description: null,
+    start_time: null,
+    end_time: null,
+    duration_minutes: 60,
+    estimated_cost: null,
+    location: '90 Main Road, Kalk Bay, Cape Town',
+    position: 0,
+  };
+  const staleSnapshot = {
+    name: 'Ink Box Art Gallery',
+    address: '12 Old Street, Observatory, Cape Town',
+    metadata: { suburb: 'Kalk Bay', schedule_note: 'Check gallery hours.' },
+  };
+  const hydratedItemWins = hydrateSavedStopEnrichment(backendItem, null, staleSnapshot);
+  assert.equal(hydratedItemWins.address, '90 Main Road, Kalk Bay, Cape Town');
+
+  const hydratedActionsWins = hydrateSavedStopEnrichment(
+    backendItem,
+    {
+      item_id: 'item-1',
+      item_name: 'Ink Box Art Gallery',
+      item_status: 'planned',
+      actions: [],
+      address: '88 Verified Harbour Road, Kalk Bay, Cape Town',
+    },
+    staleSnapshot
+  );
+  assert.equal(hydratedActionsWins.address, '88 Verified Harbour Road, Kalk Bay, Cape Town');
+
+  // 2. Same-session snapshot write/read succeeds and stores no JWT/token
+  const tokenA = setActiveUser('user-anon-a');
+  const candidate = [
+    {
+      option_id: 'opt-1',
+      option_type: 'place' as const,
+      name: 'Ink Box Art Gallery',
+      is_eligible: true,
+      score: 0.9,
+      reasons: [],
+      category: 'culture' as const,
+      cost: null,
+      duration_minutes: 60,
+      location: 'Kalk Bay',
+      source: 'openstreetmap',
+      address: '88 Main Road, Kalk Bay, Cape Town',
+      latitude: -34.1286,
+      longitude: 18.4481,
+      metadata: { suburb: 'Kalk Bay' },
+    },
+  ];
+  saveSavedPlanStopSnapshots('plan-a', candidate, storage);
+  const rawEnvelope = store.get(SAVED_PLAN_STOPS_STORAGE_KEY) || '';
+  assert.equal(rawEnvelope.includes(tokenA), false);
+  assert.equal(rawEnvelope.includes('accessToken'), false);
+  assert.ok(loadSavedPlanStopSnapshots('plan-a', storage)['ink box art gallery']);
+
+  // Normal same-user token refresh preserves snapshots
+  pruneSavedPlanStopSnapshotsForUser('user-anon-a', storage);
+  assert.ok(loadSavedPlanStopSnapshots('plan-a', storage)['ink box art gallery']);
+
+  // 3. Different-session isolation & anonymous-user rotation evict prior session's snapshots
+  setActiveUser('user-anon-b');
+  assert.deepEqual(loadSavedPlanStopSnapshots('plan-a', storage), {});
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+
+  saveSavedPlanStopSnapshots('plan-b', candidate, storage);
+  assert.ok(loadSavedPlanStopSnapshots('plan-b', storage)['ink box art gallery']);
+  pruneSavedPlanStopSnapshotsForUser('user-anon-c', storage);
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+
+  // 4. clearPersistedWorkspaceState clears both workspace and stop snapshots
+  setActiveUser('user-anon-c');
+  store.set(WORKSPACE_STORAGE_KEY, JSON.stringify({ version: 1 }));
+  saveSavedPlanStopSnapshots('plan-c', candidate, storage);
+  clearPersistedWorkspaceState(storage);
+  assert.equal(store.has(WORKSPACE_STORAGE_KEY), false);
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+
+  // 5. Legacy (missing userId), outdated version, and malformed JSON fail closed safely
+  store.set(
+    SAVED_PLAN_STOPS_STORAGE_KEY,
+    JSON.stringify({ version: 1, plans: { 'legacy-plan': { savedAt: Date.now(), stops: {} } } })
+  );
+  assert.deepEqual(loadSavedPlanStopSnapshots('legacy-plan', storage), {});
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+
+  store.set(SAVED_PLAN_STOPS_STORAGE_KEY, JSON.stringify({ version: 99, plans: {} }));
+  assert.deepEqual(loadSavedPlanStopSnapshots('plan-c', storage), {});
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+
+  store.set(SAVED_PLAN_STOPS_STORAGE_KEY, '{not-valid-json');
+  assert.deepEqual(loadSavedPlanStopSnapshots('plan-c', storage), {});
+  assert.equal(store.has(SAVED_PLAN_STOPS_STORAGE_KEY), false);
+});
+
+test('latest request tracker discards stale out-of-order and pre-delete Saved Plans refreshes', async () => {
+  const { createLatestRequestTracker } = await import('./planLibraryState.ts');
+  const tracker = createLatestRequestTracker();
+  let state: string[] = ['plan-1', 'plan-2'];
+
+  const req1 = tracker.next(); // started before delete
+  const req2 = tracker.next(); // newer concurrent refresh
+  // req2 finishes first
+  if (tracker.isLatest(req2)) state = ['plan-1', 'plan-2', 'plan-3'];
+  // stale req1 finishes later — must be ignored
+  if (tracker.isLatest(req1)) state = ['stale'];
+  assert.deepEqual(state, ['plan-1', 'plan-2', 'plan-3']);
+
+  // Pre-delete in-flight refresh started
+  const preDeleteReq = tracker.next();
+  // Deletion occurs -> invalidate pre-delete request and update state locally
+  tracker.invalidate();
+  state = state.filter((id) => id !== 'plan-2');
+  // Post-delete refresh started
+  const postDeleteReq = tracker.next();
+
+  // Pre-delete response arrives late with old plan-2 — must be discarded
+  if (tracker.isLatest(preDeleteReq)) state = ['plan-1', 'plan-2', 'plan-3'];
+  assert.deepEqual(state, ['plan-1', 'plan-3']);
+
+  // Post-delete refresh arrives cleanly
+  if (tracker.isLatest(postDeleteReq)) state = ['plan-1', 'plan-3'];
+  assert.deepEqual(state, ['plan-1', 'plan-3']);
+});
+
+test('browser-mode backend 503, timeout, and empty apiBaseUrl never fall through to direct OSM hosts', async () => {
+  const { lookupOpenStreetMapPlaceFacts } = await import('../services/dynamicImageService.ts');
+  clearDynamicMediaCacheForTests();
+  clearLiveDiscoveryCacheForTests();
+
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  (globalThis as { window?: unknown }).window = {};
+
+  const assertNoDirectOsm = (urls: string[]) => {
+    const bad = urls.filter(
+      (u) =>
+        u.includes('photon.komoot.io') ||
+        u.includes('nominatim.openstreetmap.org') ||
+        u.includes('overpass-api.de')
+    );
+    assert.deepEqual(bad, [], `Forbidden direct browser OSM request(s): ${bad.join(', ')}`);
+  };
+
+  try {
+    // 1. Backend HTTP 503 -> returns null, zero direct OSM fallback
+    requestedUrls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch;
+
+    const res503 = await lookupOpenStreetMapPlaceFacts({
+      name: 'INK BOX ART Gallery',
+      locality: 'Kalk Bay',
+      apiBaseUrl: 'http://qa.local/api/v1',
+    });
+    assert.equal(res503, null);
+    assert.equal(requestedUrls.length, 1);
+    assert.ok(requestedUrls[0].includes('/planning/options/discover'));
+    assertNoDirectOsm(requestedUrls);
+
+    // 2. Backend timeout -> returns null, zero direct OSM fallback
+    requestedUrls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrls.push(String(input));
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 250);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+      });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const resTimeout = await lookupOpenStreetMapPlaceFacts({
+      name: 'INK BOX ART Gallery',
+      locality: 'Kalk Bay',
+      apiBaseUrl: 'http://qa.local/api/v1',
+      timeoutMs: 25,
+    });
+    assert.equal(resTimeout, null);
+    assert.equal(requestedUrls.length, 1);
+    assertNoDirectOsm(requestedUrls);
+
+    // 3. Explicit empty apiBaseUrl in browser mode -> zero direct OSM calls
+    requestedUrls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const resEmpty = await lookupOpenStreetMapPlaceFacts({
+      name: 'INK BOX ART Gallery',
+      locality: 'Kalk Bay',
+      apiBaseUrl: '',
+    });
+    assert.equal(resEmpty, null);
+    assert.equal(requestedUrls.length, 0);
+
+    const discEmpty = await searchLiveCapeTownDestinations(
+      { query: 'Gallery', locality: 'Kalk Bay', apiBaseUrl: '' },
+      CAPE_TOWN_DESTINATIONS
+    );
+    assertNoDirectOsm(requestedUrls);
+    assert.notEqual(discEmpty.status, 'aborted');
+
+    // 4. Wikimedia Commons / Wikidata enrichment still works when mocked normally
+    const mediaUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      mediaUrls.push(url);
+      if (url.includes('wikidata.org') && url.includes('wbgetentities')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              Q6072069: {
+                id: 'Q6072069',
+                labels: { en: { value: 'Irma Stern Museum' } },
+                descriptions: { en: { value: 'art museum in Rosebank, Cape Town' } },
+                claims: {},
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ query: { pages: {} } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichDestinationAsync(
+      {
+        name: 'Irma Stern Museum',
+        location: 'Rosebank',
+        coordinates: { lat: -33.9562, lng: 18.4731 },
+        wikidataId: 'Q6072069',
+        providerSource: 'openstreetmap',
+      },
+      CAPE_TOWN_DESTINATIONS,
+      { apiBaseUrl: 'http://qa.local/api/v1' }
+    );
+    assert.ok(mediaUrls.some((u) => u.includes('wikidata.org')));
+    assert.match(enriched.contextualGuidance?.shortSummary || '', /art museum/i);
+    assertNoDirectOsm(mediaUrls);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});

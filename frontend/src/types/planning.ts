@@ -122,6 +122,11 @@ export interface PlanItemRead {
   location: string | null;
   position: number;
   status?: string;
+  source_url?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  provider_source?: string | null;
+  metadata?: Record<string, string> | null;
 }
 
 export interface BudgetRead {
@@ -352,6 +357,12 @@ export interface PlanItemActionsRead {
   opening_hours?: string | null;
   address?: string | null;
   contact_hint?: string | null;
+  description?: string | null;
+  source_url?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  provider_source?: string | null;
+  metadata?: Record<string, string> | null;
 }
 
 export interface PlanActionsRead {

@@ -110,7 +110,7 @@ export const StopFieldGuideCard: React.FC<StopFieldGuideCardProps> = ({
       officialGuidanceNote: providerMetadata?.schedule_note || null,
       officialGuidanceSource:
         providerMetadata?.schedule_note
-          ? providerOfficialUrl || providerMetadata?.osm_url || null
+          ? providerOfficialUrl || providerMetadata?.osm_url || 'Venue record'
           : null,
       providerSource: providerMetadata?.provider || providerSource || 'openstreetmap',
     };

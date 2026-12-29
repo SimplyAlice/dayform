@@ -1638,6 +1638,32 @@ class OpenStreetMapInformationProvider(PlanningInformationProvider):
             matched = [activity for activity in ACTIVITIES_CATALOG if _matches_activity(activity, fallback_criteria)]
         return matched
 
+    def get_known_places(self) -> list[Place]:
+        """Return deduplicated catalog, verified community gazetteer, and cached live places."""
+        known: list[Place] = []
+        seen: set[tuple[UUID, str, str]] = set()
+        for source in (PLACES_CATALOG, COMMUNITY_VERIFIED_GAZETTEER):
+            for place in source:
+                key = (
+                    place.id,
+                    _norm_venue_label(place.name),
+                    _norm_venue_label(place.address or place.location or ""),
+                )
+                if key not in seen:
+                    seen.add(key)
+                    known.append(place)
+        for cached_places in self._cache.values():
+            for place in cached_places:
+                key = (
+                    place.id,
+                    _norm_venue_label(place.name),
+                    _norm_venue_label(place.address or place.location or ""),
+                )
+                if key not in seen:
+                    seen.add(key)
+                    known.append(place)
+        return known
+
     async def get_place(self, place_id: UUID) -> Place | None:
         """Lookup place by UUID from the catalog, verified community gazetteer, or live cache."""
         found = next((p for p in PLACES_CATALOG if p.id == place_id), None)
@@ -2544,3 +2570,166 @@ def _map_osm_category(
     if fallback is not None:
         return fallback
     return InformationCategory.FOOD
+
+
+def _norm_venue_label(value: str) -> str:
+    """Normalize a venue name or alias for exact identity comparison."""
+    cleaned = value.replace("’", "'").replace("‘", "'").replace("`", "'")
+    return re.sub(r"\s+", " ", cleaned.strip()).casefold()
+
+
+def _explicit_place_aliases(place: Place) -> tuple[str, ...]:
+    """Return explicitly configured structured aliases from ``metadata.alt_name``."""
+    raw_alt = (place.metadata or {}).get("alt_name")
+    if not isinstance(raw_alt, str) or not raw_alt.strip():
+        return ()
+    return tuple(
+        norm
+        for part in raw_alt.split(";")
+        if (norm := _norm_venue_label(part))
+    )
+
+
+def _location_tokens(location: str | None) -> tuple[str, ...]:
+    """Extract meaningful non-generic locality tokens from a location string."""
+    if not location:
+        return ()
+    tokens: list[str] = []
+    for part in re.split(r"[,;/]", location):
+        norm = _norm_venue_label(part)
+        if not norm or norm in {"cape town", "south africa", "western cape", "za"}:
+            continue
+        if norm not in tokens:
+            tokens.append(norm)
+    return tuple(tokens)
+
+
+def _extract_known_suburb_scope(location: str | None) -> Any | None:
+    """Resolve a clearly identifiable known Cape Town suburb/area scope.
+
+    Returns ``None`` for omitted locations, generic city labels (``Cape Town``,
+    ``South Africa``, ``Western Cape``), or ambiguous street-only text so
+    unknown/generic locations never cause false rejections.
+    """
+    if not location or not location.strip():
+        return None
+    from app.domain.entities.planning.areas import NAMED_AREAS
+    from app.infrastructure.mobility.geo import CAPE_TOWN_LOCATIONS, resolve_locality
+
+    loc = resolve_locality(location)
+    if not loc:
+        return None
+    norm_loc = _norm_venue_label(loc)
+    if not norm_loc or norm_loc in {"cape town", "south africa", "western cape", "za"}:
+        return None
+    if norm_loc in CAPE_TOWN_LOCATIONS or norm_loc in NAMED_AREAS:
+        return resolve_area_scope(norm_loc)
+    return None
+
+
+def _matches_item_scope(item_scope: Any, venue: Place | Activity) -> AreaStatus:
+    """Classify whether a known Place or Activity matches ``item_scope``."""
+    if isinstance(venue, Place):
+        return classify_in_area(
+            item_scope,
+            address=venue.address or (venue.metadata or {}).get("suburb"),
+            location=venue.location,
+            latitude=venue.latitude,
+            longitude=venue.longitude,
+            name=venue.name,
+        ).status
+    return classify_in_area(item_scope, location=venue.location, name=venue.name).status
+
+
+def lookup_known_place_or_activity(
+    name: str,
+    location: str | None = None,
+    extra_places: Sequence[Place] | None = None,
+) -> Place | Activity | None:
+    """Zero-network conservative lookup matching a saved plan item against known venues.
+
+    Strictly matches exact normalized venue names or explicitly configured
+    ``metadata.alt_name`` aliases across ``PLACES_CATALOG``,
+    ``COMMUNITY_VERIFIED_GAZETTEER``, optional ``extra_places`` (e.g. cached
+    live places), and ``ACTIVITIES_CATALOG``.
+
+    Never uses arbitrary substring matching or generic-word fallbacks. A single
+    exact match is still rejected if ``location`` identifies a clearly
+    conflicting Cape Town suburb. When multiple distinct candidates match,
+    locality must uniquely identify one candidate; otherwise ``None`` is
+    returned to prevent cross-venue metadata contamination. Never issues
+    network calls.
+    """
+    norm_name = _norm_venue_label(name)
+    if not norm_name:
+        return None
+
+    item_scope = _extract_known_suburb_scope(location)
+
+    # Deduplicate by (id, normalized name, normalized address/location) so
+    # same-named venues in different localities remain distinct for disambiguation.
+    places: list[Place] = []
+    seen_keys: set[tuple[UUID, str, str]] = set()
+    for group in (PLACES_CATALOG, COMMUNITY_VERIFIED_GAZETTEER, extra_places or ()):
+        for p in group:
+            dedupe_key = (
+                p.id,
+                _norm_venue_label(p.name),
+                _norm_venue_label(p.address or p.location or ""),
+            )
+            if dedupe_key not in seen_keys:
+                seen_keys.add(dedupe_key)
+                places.append(p)
+
+    exact_matches = [
+        p
+        for p in places
+        if _norm_venue_label(p.name) == norm_name
+        or norm_name in _explicit_place_aliases(p)
+    ]
+
+    if len(exact_matches) == 1:
+        candidate = exact_matches[0]
+        if item_scope is not None and _matches_item_scope(item_scope, candidate) is AreaStatus.OUTSIDE:
+            return None
+        return candidate
+
+    if len(exact_matches) > 1:
+        if item_scope is not None:
+            scope_matches = [
+                p
+                for p in exact_matches
+                if _matches_item_scope(item_scope, p) is AreaStatus.MATCH
+            ]
+            if len(scope_matches) == 1:
+                return scope_matches[0]
+            return None
+        loc_tokens = _location_tokens(location)
+        if not loc_tokens:
+            return None
+        loc_matches = [
+            p
+            for p in exact_matches
+            if any(
+                tok
+                in _norm_venue_label(
+                    f"{p.address or ''} {p.location or ''} {(p.metadata or {}).get('suburb', '')}"
+                )
+                for tok in loc_tokens
+            )
+        ]
+        if len(loc_matches) == 1:
+            return loc_matches[0]
+        return None
+
+    activity_matches = [a for a in ACTIVITIES_CATALOG if _norm_venue_label(a.name) == norm_name]
+    if len(activity_matches) == 1:
+        candidate_act = activity_matches[0]
+        if (
+            item_scope is not None
+            and _matches_item_scope(item_scope, candidate_act) is AreaStatus.OUTSIDE
+        ):
+            return None
+        return candidate_act
+
+    return None
