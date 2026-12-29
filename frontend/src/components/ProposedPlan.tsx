@@ -27,6 +27,12 @@ import { PlanIdentity } from './PlanIdentity';
 import { StageFrame } from './StageFrame';
 import { deriveFailureDetails } from '../utils/failureVoice';
 import { transportPreferenceForMode } from '../utils/transportPreferences';
+import type { CapeTownDestination } from '../data/catalogueTypes';
+import { CAPE_TOWN_DESTINATIONS } from '../data/capeTownCatalogue';
+import { getTimeOfDayChapter, matchStopToDestination } from '../data/destinationMatcher';
+import { DESTINATION_AREA_PRESETS } from '../utils/locationUtils';
+import { DestinationDetailModal } from './DestinationDetailModal';
+import { StopFieldGuideCard } from './StopFieldGuideCard';
 import {
   IconClock,
   IconMapPin,
@@ -226,6 +232,9 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [savePlanTitle, setSavePlanTitle] = useState('');
   const [saveConfirmation, setSaveConfirmation] = useState<string | null>(null);
+  const [inspectedDestination, setInspectedDestination] = useState<CapeTownDestination | null>(null);
+  const [editingDestinationArea, setEditingDestinationArea] = useState(false);
+  const [destinationAreaDraft, setDestinationAreaDraft] = useState('');
 
   const handleSelectLegOption = (legIndex: number, optionId: string) => {
     setSelectedLegOptions((prev) => ({
@@ -562,6 +571,49 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
         title={sceneTitle}
         lede={`${visibleItems.length === 1 ? 'One place' : `${visibleItems.length} places`}, in an order you can actually walk, at times that work with real opening hours.`}
       >
+        {/* Top Adaptation Review Comparison Bar */}
+        {(isAdaptationReview || itinerary.isAdaptationProposal) && (
+          <section className="df-adaptation-top-review" aria-label="Proposed adaptation summary">
+            <div className="df-adaptation-review-copy">
+              <span className="df-adaptation-review-kicker">
+                <IconSparkles size={13} />
+                <span>Adaptation Proposal · Review Changes</span>
+              </span>
+              <p className="df-adaptation-review-narrative">
+                {adaptationSummary ||
+                  itinerary.adaptationSummary ||
+                  'Your itinerary has been reworked around your update while preserving intact stops.'}
+              </p>
+              {itinerary.removedItems && itinerary.removedItems.length > 0 && (
+                <p className="df-adaptation-removed-inline">
+                  <strong>Removed:</strong>{' '}
+                  {itinerary.removedItems.map((r) => `${r.name} (${r.reason})`).join(' · ')}
+                </p>
+              )}
+            </div>
+            {isAdaptationReview && (
+              <div className="df-adaptation-top-actions">
+                <button
+                  type="button"
+                  className="df-btn-primary-forest"
+                  onClick={onAcceptAdaptation}
+                  disabled={isSaving || isTweaking}
+                >
+                  {isSaving ? 'Applying…' : 'Keep changes'}
+                </button>
+                <button
+                  type="button"
+                  className="df-btn-outline-forest"
+                  onClick={onRejectAdaptation}
+                  disabled={isSaving || isTweaking}
+                >
+                  Keep original
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* The plan's identity: What is my day, when am I going, and how much will it cost */}
         <PlanIdentity
           understanding={plan.understanding}
@@ -573,6 +625,10 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
           budgetMax={budgetMax}
           isOverBudget={isOverBudget}
           hasUnknownCosts={costSummary.hasUnknownCosts}
+          intention={plan.intention}
+          locationLabel={plan.context?.location}
+          originLabel={origin}
+          groupSize={groupSize}
         />
 
         {/* Clear editorial notification if any requirement could not be satisfied */}
@@ -710,6 +766,70 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
             </p>
           )}
 
+          {/* Destination / Intended Area display & conversational shift control */}
+          <div className="df-destination-strip-row">
+            <div className="origin-panel-head">
+              <span className="origin-panel-label">Destination area</span>
+              <span className="origin-resolved-chip is-destination-chip">
+                <IconMapPin size={12} />
+                {explicitArea(plan.understanding) || plan.context?.location || 'Cape Town (City-wide)'}
+              </span>
+              {onTweakPlan && !editingDestinationArea && (
+                <button
+                  type="button"
+                  className="btn-origin-change"
+                  disabled={isTweaking || isSaving}
+                  onClick={() => {
+                    setDestinationAreaDraft(
+                      explicitArea(plan.understanding) || plan.context?.location || ''
+                    );
+                    setEditingDestinationArea(true);
+                  }}
+                >
+                  Change area
+                </button>
+              )}
+            </div>
+
+            {editingDestinationArea && onTweakPlan && (
+              <div className="df-dest-shift-controls">
+                <select
+                  className="origin-input df-dest-shift-select"
+                  aria-label="Choose a new destination area"
+                  value={destinationAreaDraft}
+                  onChange={(e) => setDestinationAreaDraft(e.target.value)}
+                >
+                  <option value="">Select a Cape Town area…</option>
+                  {DESTINATION_AREA_PRESETS.filter((p) => p.engineToken).map((preset) => (
+                    <option key={preset.id} value={preset.engineToken}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn-origin-confirm"
+                  disabled={!destinationAreaDraft.trim() || isTweaking}
+                  onClick={() => {
+                    const target = destinationAreaDraft.trim();
+                    if (!target) return;
+                    setEditingDestinationArea(false);
+                    void onTweakPlan(`Move the plan to ${target}`);
+                  }}
+                >
+                  {isTweaking ? 'Moving…' : 'Shift area'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-origin-change"
+                  onClick={() => setEditingDestinationArea(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Transport is a planning input, so the user states how they move. */}
           <div className="transport-preference">
             <span className="transport-preference-label">Getting around</span>
@@ -767,6 +887,13 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
           </div>
         ) : (
           <>
+            <div className="df-timeline-section-label">
+              <span className="df-timeline-label-kicker">Included Itinerary</span>
+              <span className="df-timeline-label-count">
+                {visibleItems.length} scheduled {visibleItems.length === 1 ? 'stop' : 'stops'}
+              </span>
+            </div>
+
             {/* Why the day is in this order, when opening hours actually force it. */}
             {(() => {
               const order = explainOrder(orchestrated?.stops ?? []);
@@ -787,7 +914,33 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
                 onSelectOption={handleSelectLegOption}
               />
             )}
-            {visibleItems.map((item, idx) => {
+            {(() => {
+              // Build fast map from curated destination ID -> matching alternative candidate
+              // so nearby extensions can be added directly when verified in `alternatives`.
+              const alternativeByDestinationId = new Map<string, DecisionCandidateRead>();
+              for (const alt of itinerary.alternatives) {
+                const altMatch = matchStopToDestination(
+                  {
+                    optionId: alt.option_id,
+                    name: alt.name,
+                    location: alt.location,
+                    address: alt.address,
+                    category: alt.category,
+                  },
+                  CAPE_TOWN_DESTINATIONS
+                );
+                if (altMatch && !alternativeByDestinationId.has(altMatch.destination.id)) {
+                  alternativeByDestinationId.set(altMatch.destination.id, alt);
+                }
+              }
+              const addableNearbyIds =
+                itinerary.items.length < 5
+                  ? new Set<string>(alternativeByDestinationId.keys())
+                  : new Set<string>();
+
+              let previousChapterKey: string | null = null;
+
+              return visibleItems.map((item, idx) => {
             const isSwapping = swappingIndex === idx;
             const isLast = idx === visibleItems.length - 1;
             const stepNum = String(idx + 1).padStart(2, '0');
@@ -808,8 +961,38 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
               cost: item.costNumber,
             });
 
+            const matchedGuide = matchStopToDestination(
+              {
+                optionId: item.candidate.option_id,
+                name: item.candidate.name,
+                location: item.candidate.location,
+                address: item.candidate.address,
+                category: item.candidate.category,
+              },
+              CAPE_TOWN_DESTINATIONS
+            );
+            const chapter = getTimeOfDayChapter(startLabel);
+            const showChapterDivider = chapter.key !== previousChapterKey;
+            previousChapterKey = chapter.key;
+
+            const stopActions = (scheduled?.actions && scheduled.actions.length > 0)
+              ? scheduled.actions
+              : deriveCandidateActions(item.candidate);
+            const hasWebsiteAction = stopActions.some((a) => a.action_type === 'open_website');
+
             return (
-              <article key={item.candidate.option_id} className={`journey-entry ${isLast ? 'last' : ''}`}>
+              <React.Fragment key={item.candidate.option_id}>
+                {showChapterDivider && (
+                  <div className={`df-day-chapter-divider chapter-${chapter.key}`}>
+                    <div className="df-day-chapter-head">
+                      <span className="df-day-chapter-eyebrow">{chapter.eyebrow}</span>
+                      <span className="df-day-chapter-title">{chapter.title}</span>
+                    </div>
+                    <span className="df-day-chapter-note">{chapter.atmosphereNote}</span>
+                  </div>
+                )}
+
+              <article className={`journey-entry ${isLast ? 'last' : ''}`}>
                 {/* Asymmetric Left Anchor: Time & Giant Number */}
                 <div className="journey-anchor-col">
                   <div className="journey-time-box">
@@ -895,19 +1078,62 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
                     </div>
                   )}
 
+                  {/* Visual Travel Guide Enrichment (Phase 4 & Dynamic Enrichment) */}
+                  <StopFieldGuideCard
+                    stopName={item.candidate.name}
+                    matchedDestination={matchedGuide?.destination ?? null}
+                    optionId={item.candidate.option_id}
+                    providerDescription={item.candidate.description}
+                    providerLocation={item.candidate.location}
+                    providerAddress={item.candidate.address || scheduled?.address}
+                    providerCategory={item.candidate.category}
+                    providerOpeningHours={rawHours}
+                    providerCost={stopCost}
+                    providerOfficialUrl={item.candidate.source_url}
+                    providerBookingUrl={item.candidate.reservation_url}
+                    providerPhone={item.candidate.phone}
+                    providerCoordinates={
+                      typeof item.candidate.latitude === 'number' &&
+                      typeof item.candidate.longitude === 'number'
+                        ? { lat: item.candidate.latitude, lng: item.candidate.longitude }
+                        : null
+                    }
+                    providerSource={item.candidate.source}
+                    providerMetadata={item.candidate.metadata}
+                    hasOfficialActionAlready={hasWebsiteAction}
+                    isAlternateLayout={idx % 2 === 1}
+                    onInspectDestination={(dest) => setInspectedDestination(dest)}
+                    canAddNearbyIds={addableNearbyIds}
+                    onAddNearbyDestination={(dest) => {
+                      const cand = alternativeByDestinationId.get(dest.id);
+                      if (cand) {
+                        handleAdd(cand);
+                      }
+                    }}
+                  />
+
                   {/* Real venue actions (Directions, Website, Reserve, Call) placed ahead of editing controls */}
                   {(() => {
-                    const stopActions = (scheduled?.actions && scheduled.actions.length > 0)
-                      ? scheduled.actions
-                      : deriveCandidateActions(item.candidate);
                     const contactHint = scheduled?.contact_hint;
+                    const enrichedActions = [...stopActions];
+                    if (
+                      !hasWebsiteAction &&
+                      matchedGuide?.destination.facts.officialUrl
+                    ) {
+                      enrichedActions.unshift({
+                        action_type: 'open_website',
+                        label: 'Official guide',
+                        target_url: matchedGuide.destination.facts.officialUrl,
+                        description: `Visit official page for ${item.candidate.name}`,
+                      });
+                    }
 
-                    if (stopActions.length === 0 && !contactHint) return null;
+                    if (enrichedActions.length === 0 && !contactHint) return null;
 
                     return (
                       <div className="venue-detail">
                         <div className="venue-actions">
-                          {stopActions.map((action) => (
+                          {enrichedActions.map((action) => (
                             <a
                               key={`${action.action_type}-${action.target_url}`}
                               href={action.target_url}
@@ -955,9 +1181,12 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
 
                   {/* Swap Alternatives Drawer */}
                   {isSwapping && (
-                    <div className="journey-swap-drawer">
+                    <div className="journey-swap-drawer df-optional-drawer">
                       <div className="drawer-header-strip">
-                        <span>Instead of this, how about</span>
+                        <div>
+                          <span className="df-optional-pill">Optional Alternatives</span>
+                          <span>Swap this stop for another nearby option</span>
+                        </div>
                         <button
                           type="button"
                           className="btn-drawer-dismiss"
@@ -1010,14 +1239,24 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
                   )}
                 </div>
               </article>
+              </React.Fragment>
             );
-          })}
+          });
+            })()}
             </>
         )}
 
         {/* Add Another Stop Trigger */}
         {itinerary.items.length > 0 && itinerary.items.length < 5 && itinerary.alternatives.length > 0 && !showAddMenu && (
-          <div className="journey-add-section">
+          <div className="journey-add-section df-optional-suggestions-band">
+            <div className="df-optional-band-copy">
+              <span className="df-optional-pill">Optional Suggestions</span>
+              <span className="df-optional-band-text">
+                {itinerary.alternatives.length} additional verified{' '}
+                {itinerary.alternatives.length === 1 ? 'option' : 'options'} nearby (not included in your current
+                timeline)
+              </span>
+            </div>
             <button
               type="button"
               className="btn-journey-add"
@@ -1025,16 +1264,19 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
               disabled={isSaving}
             >
               <IconPlus size={15} />
-              <span>Add a place</span>
+              <span>Browse optional stops</span>
             </button>
           </div>
         )}
 
         {/* Add Alternative Drawer */}
         {showAddMenu && itinerary.alternatives.length > 0 && (
-          <div className="journey-add-drawer">
+          <div className="journey-add-drawer df-optional-drawer">
             <div className="drawer-header-strip">
-              <span>Places nearby you could add</span>
+              <div>
+                <span className="df-optional-pill">Optional Suggestions</span>
+                <span>Places nearby you could add to this itinerary</span>
+              </div>
               <button
                 type="button"
                 className="btn-drawer-dismiss"
@@ -1434,6 +1676,27 @@ export const ProposedPlan: React.FC<ProposedPlanProps> = ({
           </form>
         </StageFrame>
       )}
+
+      {/* Destination Detail Modal for Travel-Guide Stops & Nearby Extensions */}
+      <DestinationDetailModal
+        destination={inspectedDestination}
+        onClose={() => setInspectedDestination(null)}
+        onSelectDestination={(dest) => setInspectedDestination(dest)}
+        onPlanAroundDestination={(dest) => {
+          setInspectedDestination(null);
+          if (onTweakPlan) {
+            void onTweakPlan(`Include ${dest.name} in ${dest.plannerAreaToken}`);
+          }
+        }}
+        hasActivePlan={Boolean(onTweakPlan)}
+        onWeaveIntoActivePlan={
+          onTweakPlan
+            ? (dest) => {
+                void onTweakPlan(`Try to weave ${dest.name} into this plan`);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };

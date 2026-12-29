@@ -24,6 +24,12 @@ import {
   summarizeItineraryCosts,
 } from '../utils/itineraryBuilder';
 import { planSummaryLine, planTitle } from '../utils/planVoice';
+import { resolveEditorialMood } from '../utils/editorialMedia';
+import type { CapeTownDestination } from '../data/catalogueTypes';
+import { CAPE_TOWN_DESTINATIONS } from '../data/capeTownCatalogue';
+import { getTimeOfDayChapter, matchStopToDestination } from '../data/destinationMatcher';
+import { DestinationDetailModal, SafeDestinationImage } from './DestinationDetailModal';
+import { StopFieldGuideCard } from './StopFieldGuideCard';
 import { StageFrame } from './StageFrame';
 import {
   CategoryIcon,
@@ -71,6 +77,7 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
     message: string;
     type: 'info' | 'success' | 'error';
   } | null>(null);
+  const [inspectedDestination, setInspectedDestination] = useState<CapeTownDestination | null>(null);
 
   const formatCurrency = (val: string | number | null | undefined) => {
     if (val === null || val === undefined) return '—';
@@ -255,6 +262,37 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
   const savedTitle = planItems.length > 0 ? derivedTitle : plan.title || derivedTitle;
   const savedSummary = planSummaryLine(planItems);
   const storedTitle = plan.title && plan.title !== savedTitle ? plan.title : null;
+  const savedMood = resolveEditorialMood({
+    text: `${savedTitle} ${plan.intention || ''} ${plan.context?.location || ''}`,
+    categories: planItems.map((i) => i.item_type),
+    timeWindow: plan.understanding?.time_window,
+  });
+  const savedCoverPlaceMedia = (() => {
+    for (const item of planItems) {
+      const matched = matchStopToDestination(
+        { optionId: item.id, name: item.name, location: item.location, category: item.item_type },
+        CAPE_TOWN_DESTINATIONS
+      );
+      const lead = matched?.destination.media.find(
+        (m) => m.mediaKind === 'verified_place_photo' || m.mediaKind === 'neighbourhood_context'
+      );
+      if (lead && matched) {
+        return {
+          src: lead.src,
+          alt: lead.alt,
+          width: lead.width,
+          height: lead.height,
+          caption: `${matched.destination.name} · ${matched.destination.neighbourhood}`,
+          suburb: matched.destination.neighbourhood,
+        };
+      }
+    }
+    return null;
+  })();
+  const savedBudgetProgress =
+    savedBudgetMax !== null && savedBudgetMax > 0 && !savedCostSummary.hasUnknownCosts
+      ? Math.min(100, Math.round((savedCostSummary.knownTotal / savedBudgetMax) * 100))
+      : null;
 
   return (
     <StageFrame
@@ -281,78 +319,95 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
       )}
 
       {/* Plan Header */}
-      <div className="saved-plan-header">
-        <div className="saved-header-top">
-          <div className="saved-status-ribbon">
-            <span className="saved-badge">
-              <IconCheck size={13} />
-              <span>Saved plan</span>
-            </span>
-
-            {planProgression === 'completed' ? (
-              <span className="progression-pill completed">Completed</span>
-            ) : planProgression === 'in_progress' ? (
-              <span className="progression-pill in-progress">
-                In progress · {completedStopsCount} of {planItems.length} done
+      <div className="saved-plan-header df-saved-cover-spread">
+        <div className="df-saved-cover-copy">
+          <div className="saved-header-top">
+            <div className="saved-status-ribbon">
+              <span className="saved-badge">
+                <IconCheck size={13} />
+                <span>Saved itinerary</span>
               </span>
-            ) : (
-              <span className="progression-pill ready">Ready</span>
-            )}
+
+              {planProgression === 'completed' ? (
+                <span className="progression-pill completed">Completed</span>
+              ) : planProgression === 'in_progress' ? (
+                <span className="progression-pill in-progress">
+                  In progress · {completedStopsCount} of {planItems.length} done
+                </span>
+              ) : (
+                <span className="progression-pill ready">Ready</span>
+              )}
+            </div>
+
+            {/* Live Intelligence Product Feature */}
+            <div className="live-intelligence-widget">
+              {healthCheck && (
+                <div
+                  className={`live-intelligence-indicator ${
+                    healthCheck.health_status === 'healthy' ? 'healthy' : 'warning'
+                  }`}
+                >
+                  <span className="live-pulse-dot" />
+                  <span className="live-status-text">
+                    {healthCheck.health_status === 'healthy'
+                      ? 'Live checks · All good'
+                      : 'Live checks · Update detected'}
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn-live-check"
+                onClick={fetchHealth}
+                disabled={isCheckingHealth}
+                title="Refresh real-world status"
+              >
+                <IconRefresh size={13} className={isCheckingHealth ? 'spin' : ''} />
+                <span>{isCheckingHealth ? 'Checking…' : 'Check live'}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Live Intelligence Product Feature */}
-          <div className="live-intelligence-widget">
-            {healthCheck && (
-              <div
-                className={`live-intelligence-indicator ${
-                  healthCheck.health_status === 'healthy' ? 'healthy' : 'warning'
-                }`}
-              >
-                <span className="live-pulse-dot" />
-                <span className="live-status-text">
-                  {healthCheck.health_status === 'healthy'
-                    ? 'Live checks · All good'
-                    : 'Live checks · Update detected'}
-                </span>
+          <p className="saved-plan-title">{savedTitle}</p>
+          <p className="saved-plan-summary">{savedSummary}</p>
+          {storedTitle && <p className="saved-plan-stored-title">{storedTitle}</p>}
+          <p className="saved-plan-intention">“{plan.intention}”</p>
+
+          <div className="saved-meta-row">
+            {plan.context?.location && (
+              <div className="saved-meta-item">
+                <IconMapPin size={14} />
+                <span>{plan.context.location}</span>
               </div>
             )}
-
-            <button
-              type="button"
-              className="btn-live-check"
-              onClick={fetchHealth}
-              disabled={isCheckingHealth}
-              title="Refresh real-world status"
-            >
-              <IconRefresh size={13} className={isCheckingHealth ? 'spin' : ''} />
-              <span>{isCheckingHealth ? 'Checking...' : 'Check live'}</span>
-            </button>
+            {origin && (
+              <div className="saved-meta-item">
+                <IconNavigation size={14} />
+                <span>Starts from {origin}</span>
+              </div>
+            )}
+            <div className="saved-meta-item">
+              <IconCalendar size={14} />
+              <span>{groupLabel}</span>
+            </div>
           </div>
         </div>
 
-        <p className="saved-plan-title">{savedTitle}</p>
-        <p className="saved-plan-summary">{savedSummary}</p>
-        {storedTitle && <p className="saved-plan-stored-title">{storedTitle}</p>}
-        <p className="saved-plan-intention">“{plan.intention}”</p>
-
-        <div className="saved-meta-row">
-          {plan.context?.location && (
-            <div className="saved-meta-item">
-              <IconMapPin size={14} />
-              <span>{plan.context.location}</span>
-            </div>
-          )}
-          {origin && (
-            <div className="saved-meta-item">
-              <IconNavigation size={14} />
-              <span>Starts from {origin}</span>
-            </div>
-          )}
-          <div className="saved-meta-item">
-            <IconCalendar size={14} />
-            <span>{groupLabel}</span>
-          </div>
-        </div>
+        <figure className="df-saved-cover-media">
+          <SafeDestinationImage
+            src={savedCoverPlaceMedia?.src ?? savedMood.imageSrc}
+            alt={savedCoverPlaceMedia?.alt ?? savedMood.imageAlt}
+            width={savedCoverPlaceMedia?.width ?? 560}
+            height={savedCoverPlaceMedia?.height ?? 380}
+            className="df-itinerary-cover-img"
+            fallbackLabel={savedTitle}
+            fallbackSuburb={plan.context?.location || 'Cape Town'}
+          />
+          <figcaption className="df-itinerary-cover-caption">
+            {savedCoverPlaceMedia?.caption ?? savedMood.caption}
+          </figcaption>
+        </figure>
       </div>
 
       {/* Assistant-Grade Live Update Banner */}
@@ -429,6 +484,14 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
               </div>
             )}
           </div>
+          {savedBudgetProgress !== null && (
+            <div className="df-cover-budget-bar" style={{ marginTop: '14px' }}>
+              <span
+                className={`df-cover-budget-fill ${isOverBudget ? 'is-over' : ''}`}
+                style={{ width: `${savedBudgetProgress}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -474,7 +537,9 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
               </div>
             )}
 
-            {planItems.map((item, idx) => {
+            {(() => {
+              let previousChapterKey: string | null = null;
+              return planItems.map((item, idx) => {
               const isLast = idx === planItems.length - 1;
               const itemActionsData = planActions?.items?.find((i) => i.item_id === item.id);
               const isItemCompleted = itemActionsData?.item_status === 'completed';
@@ -499,6 +564,21 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
               const address = itemActionsData?.address || schedStop?.address || item.location;
               const contactHint = itemActionsData?.contact_hint || schedStop?.contact_hint;
               const nextLeg = orchestrated?.legs?.[legOffset + idx];
+              const clockStr = item.start_time ? formatCapeTownClock(item.start_time) : null;
+              const chapter = getTimeOfDayChapter(clockStr);
+              const showChapterDivider = chapter.key !== previousChapterKey;
+              previousChapterKey = chapter.key;
+
+              const matchedGuide = matchStopToDestination(
+                {
+                  optionId: item.id,
+                  name: item.name,
+                  location: address,
+                  category: item.item_type,
+                },
+                CAPE_TOWN_DESTINATIONS
+              );
+              const hasWebsiteAction = actions.some((a) => a.action_type === 'open_website');
 
               // Check for stop-level live signal
               const stopSignal = healthCheck?.signals?.find(
@@ -509,8 +589,17 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
               );
 
               return (
+                <React.Fragment key={item.id || idx}>
+                  {showChapterDivider && (
+                    <div className={`df-day-chapter-divider chapter-${chapter.key}`}>
+                      <div className="df-day-chapter-head">
+                        <span className="df-day-chapter-eyebrow">{chapter.eyebrow}</span>
+                        <span className="df-day-chapter-title">{chapter.title}</span>
+                      </div>
+                      <span className="df-day-chapter-note">{chapter.atmosphereNote}</span>
+                    </div>
+                  )}
                 <div
-                  key={item.id || idx}
                   className={`saved-stop-node ${isItemCompleted ? 'completed' : ''} ${isLast ? 'last' : ''}`}
                 >
                   {/* Timeline Node Spine */}
@@ -567,6 +656,28 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
                           <span>{contactHint}</span>
                         </div>
                       )}
+
+                      {/* Visual Travel Guide Enrichment on Saved Stops */}
+                      <StopFieldGuideCard
+                        stopName={item.name}
+                        matchedDestination={matchedGuide?.destination ?? null}
+                        optionId={item.id}
+                        providerDescription={item.description}
+                        providerLocation={item.location}
+                        providerAddress={address}
+                        providerCategory={item.item_type}
+                        providerOpeningHours={rawHours}
+                        providerCost={item.estimated_cost}
+                        providerOfficialUrl={
+                          actions.find((a) => a.action_type === 'open_website')?.target_url
+                        }
+                        providerBookingUrl={
+                          actions.find((a) => a.action_type === 'reserve')?.target_url
+                        }
+                        hasOfficialActionAlready={hasWebsiteAction}
+                        isAlternateLayout={idx % 2 === 1}
+                        onInspectDestination={(dest) => setInspectedDestination(dest)}
+                      />
 
                       {/* Real-World Stop Signal Notice */}
                       {stopSignal && (
@@ -644,8 +755,10 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
                     </div>
                   </div>
                 </div>
+                </React.Fragment>
               );
-            })}
+            });
+            })()}
           </div>
         )}
       </div>
@@ -701,6 +814,26 @@ export const PlanSummary: React.FC<PlanSummaryProps> = ({
           </button>
         </div>
       )}
+
+      <DestinationDetailModal
+        destination={inspectedDestination}
+        onClose={() => setInspectedDestination(null)}
+        onSelectDestination={(dest) => setInspectedDestination(dest)}
+        onPlanAroundDestination={(dest) => {
+          setInspectedDestination(null);
+          if (onTweakPlan) {
+            void onTweakPlan(`Include ${dest.name} in ${dest.plannerAreaToken}`);
+          }
+        }}
+        hasActivePlan={Boolean(onTweakPlan)}
+        onWeaveIntoActivePlan={
+          onTweakPlan
+            ? (dest) => {
+                void onTweakPlan(`Try to weave ${dest.name} into this plan`);
+              }
+            : undefined
+        }
+      />
     </StageFrame>
   );
 };

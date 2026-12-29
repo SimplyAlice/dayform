@@ -135,11 +135,16 @@ function getRouteBadge(option: MobilityOptionRead): string | null {
     return option.route_or_line.trim();
   }
   const summary = option.summary || '';
+  if (summary.includes('Central Line')) return 'Central Line';
   if (summary.includes('Southern Line')) return 'Southern Line';
   if (summary.includes('Northern Line')) return 'Northern Line';
+  const mycitiMatch = summary.match(/\bMyCiTi\s+(Transfer via Civic Centre|[A-Z]?\d{2,3})\b/i);
+  if (mycitiMatch) return mycitiMatch[1];
+  const routeMatch = summary.match(/\bRoute\s+([A-Z0-9]+)\b/i);
+  if (routeMatch) return `Route ${routeMatch[1].toUpperCase()}`;
   const pid = (option.provider_id || '').toLowerCase();
   if (pid === 'prasa_metrorail') return 'Passenger Rail';
-  if (pid === 'myciti') return 'Bus Route';
+  if (pid === 'myciti') return 'Bus Corridor';
   return null;
 }
 
@@ -169,24 +174,45 @@ function getServiceNotes(option: MobilityOptionRead): {
     return { typeLabel, truthBadges: badges, detailNote };
   }
 
+  const isUnverifiedLive =
+    !option.live_status || option.live_status.toLowerCase() === 'unknown';
+
   if (pid === 'prasa_metrorail' || pid.includes('metrorail')) {
     typeLabel = 'PRASA Metrorail';
-    badges.push({ text: 'Scheduled timetable · Unverified live status', tone: 'live-unverified' });
-    detailNote = 'Timetable-based planning. Live delays or cancellations cannot be verified in real-time.';
+    badges.push({
+      text: isUnverifiedLive
+        ? 'Static route reference · Live status unverified'
+        : 'Scheduled timetable',
+      tone: isUnverifiedLive ? 'live-unverified' : 'scheduled',
+    });
+    detailNote =
+      'Corridor and zonal fare estimate come from static reference tables, not a live feed. Verify active trains, delays, and current fares directly with PRASA.';
     return { typeLabel, truthBadges: badges, detailNote };
   }
 
   if (pid === 'myciti') {
     typeLabel = 'MyCiTi Bus';
-    badges.push({ text: 'Scheduled timetable · High frequency', tone: 'scheduled' });
-    detailNote = 'Dedicated bus lane network. Requires a myconnect smart card.';
+    badges.push({
+      text: isUnverifiedLive
+        ? 'Static route reference · Live status unverified'
+        : 'Scheduled timetable',
+      tone: isUnverifiedLive ? 'live-unverified' : 'scheduled',
+    });
+    detailNote =
+      'Corridor and Mover distance-band fare estimate come from static reference tables, not a live feed. Requires a myconnect card; verify current schedules with MyCiTi.';
     return { typeLabel, truthBadges: badges, detailNote };
   }
 
   if (pid === 'golden_arrow') {
     typeLabel = 'Golden Arrow Bus';
-    badges.push({ text: 'Scheduled timetable · Cash/card', tone: 'scheduled' });
-    detailNote = 'Regional bus service across the Cape Peninsula. Check timetable for off-peak frequency.';
+    badges.push({
+      text: isUnverifiedLive
+        ? 'Static route reference · Live status unverified'
+        : 'Scheduled timetable',
+      tone: isUnverifiedLive ? 'live-unverified' : 'scheduled',
+    });
+    detailNote =
+      'Metropolitan corridor reference only. Live departures and cash/clip-card fares are unavailable via public API; verify directly with Golden Arrow.';
     return { typeLabel, truthBadges: badges, detailNote };
   }
 
@@ -203,10 +229,35 @@ export const TransportLeg: React.FC<TransportLegProps> = ({
   const [showCompare, setShowCompare] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const allOptions: MobilityOptionRead[] = leg.all_options || leg.alternatives || [];
+  const transition = leg.transition;
+  const rawOptions: MobilityOptionRead[] = leg.all_options || leg.alternatives || [];
+  const allOptions: MobilityOptionRead[] =
+    rawOptions.length > 0
+      ? rawOptions
+      : transition && transition.provider_id && transition.provider_id !== 'unknown'
+        ? [
+            {
+              id: transition.id,
+              provider_id: transition.provider_id,
+              provider_name: transition.provider_name,
+              mode: transition.mode,
+              departure_time: transition.departure_time,
+              arrival_time: transition.arrival_time,
+              duration_minutes: transition.duration_minutes ?? null,
+              cost: transition.cost ?? null,
+              cost_is_unknown: !transition.cost_known,
+              cost_is_estimated: Boolean(transition.cost_is_estimated),
+              currency: transition.currency || 'ZAR',
+              transfers: transition.transfers ?? 0,
+              confidence: transition.confidence ?? 0.5,
+              booking_url: transition.booking_url ?? null,
+              summary: transition.summary,
+              live_status: transition.live_status,
+            },
+          ]
+        : [];
   const selectedOption: MobilityOptionRead | undefined =
     allOptions.find((o) => o.id === leg.selected_option_id) || allOptions[0];
-  const transition = leg.transition;
 
   // Elevate parent plan card stacking context when compare popover is open
   useEffect(() => {

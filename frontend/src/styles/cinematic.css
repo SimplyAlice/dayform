@@ -44,8 +44,8 @@
   --df-scene-measure: 62ch;
 
   /* Editorial hairline. One border weight for the whole experience. */
-  --df-rule: 1px solid var(--border-subtle, rgba(24, 24, 27, 0.09));
-  --df-rule-strong: 1px solid rgba(24, 24, 27, 0.16);
+  --df-rule: 1px solid var(--border-hairline, rgba(24, 54, 41, 0.12));
+  --df-rule-strong: 1px solid rgba(24, 54, 41, 0.22);
 }
 
 /* ==========================================================================
@@ -89,10 +89,10 @@
 .df-scene-kicker {
   margin: 0 0 var(--df-space-3);
   font-size: var(--df-scene-kicker);
-  font-weight: 700;
-  letter-spacing: 0.24em;
+  font-weight: 600;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: var(--color-coral);
+  color: var(--df-forest, #183629);
 }
 
 .df-scene-title {
@@ -100,24 +100,25 @@
   max-width: 18ch;
   font-family: var(--font-display);
   font-size: var(--df-scene-title);
-  font-weight: 400;
-  line-height: 1.02;
-  letter-spacing: -0.025em;
-  color: #ffffff;
+  font-weight: 500;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  color: var(--df-forest, #183629);
   text-wrap: balance;
 }
 
 .df-scene-title em {
   font-style: italic;
-  color: var(--color-coral);
+  font-weight: 400;
+  color: var(--df-forest-soft, #224a38);
 }
 
 .df-scene-lede {
   margin: var(--df-space-5) 0 0;
   max-width: var(--df-scene-measure);
   font-size: var(--df-scene-lede);
-  line-height: 1.62;
-  color: rgba(255, 255, 255, 0.82);
+  line-height: 1.65;
+  color: var(--text-secondary);
 }
 
 .df-scene-foot {
@@ -546,7 +547,7 @@
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--color-butter);
+  color: var(--df-forest, #183629);
   transition: color var(--df-fast) var(--df-ease);
 }
 
@@ -555,7 +556,7 @@
 }
 
 .df-details > summary:hover {
-  color: #ffffff;
+  color: var(--df-forest-soft, #224a38);
 }
 
 .df-details > summary:focus-visible {

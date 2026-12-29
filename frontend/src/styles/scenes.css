@@ -203,24 +203,24 @@
   margin: 0 0 var(--df-space-2);
   font-size: var(--df-scene-kicker);
   font-weight: 700;
-  letter-spacing: 0.24em;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: var(--color-butter);
+  color: var(--df-forest, #183629);
 }
 
-.df-confirm.is-ready .df-confirm-eyebrow { color: #4ade80; }
-.df-confirm.is-partial .df-confirm-eyebrow { color: var(--color-butter); }
-.df-confirm.is-blocked .df-confirm-eyebrow { color: var(--color-coral); }
+.df-confirm.is-ready .df-confirm-eyebrow { color: var(--df-forest, #183629); }
+.df-confirm.is-partial .df-confirm-eyebrow { color: var(--df-state-partial); }
+.df-confirm.is-blocked .df-confirm-eyebrow { color: var(--df-state-miss); }
 
 .df-confirm-headline {
   margin: 0;
   max-width: 24ch;
   font-family: var(--font-display);
   font-size: clamp(24px, 3.2vw, 36px);
-  font-weight: 400;
-  line-height: 1.1;
+  font-weight: 500;
+  line-height: 1.12;
   letter-spacing: -0.02em;
-  color: #ffffff;
+  color: var(--df-forest, #183629);
   text-wrap: balance;
 }
 
@@ -228,8 +228,8 @@
   margin: var(--df-space-3) 0 0;
   max-width: var(--df-scene-measure);
   font-size: var(--df-text-body);
-  line-height: 1.6;
-  color: rgba(255, 255, 255, 0.85);
+  line-height: 1.62;
+  color: var(--text-secondary);
 }
 
 .df-confirm-aside {
@@ -385,16 +385,16 @@
 
 .df-adaptation-scene .adaptation-submit-btn {
   flex: none;
-  padding: 11px 20px;
+  padding: 11px 22px;
   border: 0;
-  border-radius: 10px;
-  background: var(--text-primary);
-  color: #fff;
+  border-radius: 999px;
+  background: var(--df-forest, #183629);
+  color: var(--df-warm-white, #FCFAF5);
   font: inherit;
   font-size: var(--df-text-body);
   font-weight: 600;
   cursor: pointer;
-  transition: opacity var(--df-fast) var(--df-ease);
+  transition: background-color var(--df-fast) var(--df-ease), transform var(--df-fast) var(--df-ease);
 }
 
 .df-adaptation-scene .adaptation-submit-btn:disabled {

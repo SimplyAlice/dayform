@@ -26,71 +26,86 @@ interface StoryChapter {
   lead: string;
   body: string;
   keyTakeaway: string;
+  moodImage: string;
+  moodCaption: string;
 }
 
 const CHAPTERS: StoryChapter[] = [
   {
     id: 'scene-intent',
     stepNumber: '01',
-    tag: 'THE INTENTION',
-    title: 'Speak human. Not search queries.',
-    lead: 'Real plans don’t start with coordinates, filters, or fifteen open browser tabs.',
-    body: 'They start with a simple impulse: dinner with five friends on a Saturday night, a romantic evening under R800, or a spontaneous cultural afternoon. Dayform takes your plain-spoken intent as the authoritative starting point.',
-    keyTakeaway: 'No drop-downs. No date pickers. Just describe what you want.',
+    tag: 'The Intention',
+    title: 'Begin in plain language, not fifteen browser tabs.',
+    lead: 'Good outings start with an impulse—who you want to see, how much time you have, and what the day should feel like.',
+    body: 'Ask for dinner with four friends under R800, a slow coastal afternoon, or a sheltered cultural morning. Dayform treats your own phrasing as the brief.',
+    keyTakeaway: 'No rigid filter trees—describe the day naturally.',
+    moodImage: '/images/editorial/inspire-slow-coffee.webp',
+    moodCaption: 'Step 01 · Plain-spoken intention',
   },
   {
     id: 'scene-understand',
     stepNumber: '02',
-    tag: 'UNDERSTANDING',
-    title: 'From messy thoughts to structured context.',
-    lead: 'Dayform immediately extracts the implicit geometry of your day.',
-    body: 'The engine parses temporal bounds, geographic center points, party sizes, and financial ceilings—without asking you to fill out forms. It forms an authoritative brief before searching for a single place.',
-    keyTakeaway: 'Structured temporal and financial boundaries locked in milliseconds.',
+    tag: 'Understanding',
+    title: 'Quietly structured into time, neighbourhood, and spend.',
+    lead: 'Dayform extracts the real boundaries hidden inside an everyday sentence.',
+    body: 'Time windows, Cape Town neighbourhoods, group size, setting preferences, and Rand ceilings are resolved into a transparent brief before any venue is scored.',
+    keyTakeaway: 'Clear constraints established before recommendations begin.',
+    moodImage: '/images/editorial/cape-town-neighborhood-stroll.webp',
+    moodCaption: 'Step 02 · Neighbourhood & budget geometry',
   },
   {
     id: 'scene-evaluate',
     stepNumber: '03',
-    tag: 'INTELLIGENCE',
-    title: 'Evaluating places, verified hours, and real trade-offs.',
-    lead: 'A list of places isn’t a plan. Venues must make sense together.',
-    body: 'Dayform scans local options, checks real operating schedules to prevent arriving at closed doors, calculates physical transit buffers, and filters candidates so the combined cost stays strictly within your budget limit.',
-    keyTakeaway: 'Verified opening hours and geographic clusters, checked before proposing.',
+    tag: 'Selection',
+    title: 'Checked against real opening hours and trade-offs.',
+    lead: 'A list of pretty places is not a plan unless they work together on the day.',
+    body: 'Dayform filters out venues closed during your window, weighs geographic proximity, and keeps cumulative spend honest against your budget ceiling.',
+    keyTakeaway: 'Opening hours and cumulative costs verified together.',
+    moodImage: '/images/editorial/inspire-food-exploring.webp',
+    moodCaption: 'Step 03 · Verified hours & spend',
   },
   {
     id: 'scene-plan',
     stepNumber: '04',
-    tag: 'THE ITINERARY',
-    title: 'A coherent sequence. Not an isolated list.',
-    lead: 'You didn’t search for all of this. Dayform put it together.',
-    body: 'The engine sequences stops into a realistic flow with calculated start times, duration buffers, and transparent cost rollups. Every venue has a clear purpose in the sequence, from kickoff to wind-down.',
-    keyTakeaway: 'Timed, paced, and budget-verified. Ready to preview or tweak.',
+    tag: 'The Itinerary',
+    title: 'Sequenced like an editorial travel guide.',
+    lead: 'Stops arrive in a realistic rhythm with transit corridors already accounted for.',
+    body: 'Each stop receives an arrival window, comfortable duration, travel leg to the next venue, and a plain explanation of why it earned its place.',
+    keyTakeaway: 'Chronological pacing with walkable or ride-hail transitions.',
+    moodImage: '/images/editorial/inspire-coastal-afternoon.webp',
+    moodCaption: 'Step 04 · Paced chronological sequence',
   },
   {
     id: 'scene-adapt',
     stepNumber: '05',
-    tag: 'ADAPTATION',
-    title: 'Things change. Your plan adapts instantly.',
-    lead: 'Real life doesn’t follow a static spreadsheet.',
-    body: 'Running 45 minutes late? Rain clouds moving in? Friends want coffee instead of dessert? Tell Dayform conversationally. The engine calculates the minimal diff, shifts downstream times, and prevents schedule collapse.',
-    keyTakeaway: 'Dynamic recalculation with minimal disruption to your day.',
+    tag: 'Adaptation',
+    title: 'When plans shift, rework only what needs to move.',
+    lead: 'Real afternoons rarely run on a stopwatch.',
+    body: 'Running forty-five minutes late, rain rolling over the mountain, or hoping to trim the spend? Tell Dayform in a sentence and compare the minimal before-and-after diff.',
+    keyTakeaway: 'Non-destructive adaptation with clear comparisons.',
+    moodImage: '/images/editorial/inspire-creative-date.webp',
+    moodCaption: 'Step 05 · Minimal conversational diff',
   },
   {
     id: 'scene-execute',
     stepNumber: '06',
-    tag: 'EXECUTION',
-    title: 'Direct action in the real world.',
-    lead: 'From decision to reality in a single tap.',
-    body: 'Every confirmed stop includes one-tap directions in Google Maps, direct venue contacts, and live schedule health monitoring. When things shift on the ground, Dayform highlights proposed adjustments.',
-    keyTakeaway: 'Directions in Google Maps, live schedule monitoring, and instant tweaks.',
+    tag: 'Going Out',
+    title: 'Step out the door with directions and live checks.',
+    lead: 'Once saved, your itinerary becomes a calm companion on the ground.',
+    body: 'Open one-tap Google Maps directions, check live schedule health, mark stops complete as you go, or return to your Saved Plans library whenever you like.',
+    keyTakeaway: 'Built for the street, not just the screen.',
+    moodImage: '/images/editorial/cape-town-evening-courtyard.webp',
+    moodCaption: 'Step 06 · Ready for the real world',
   },
 ];
 
 export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) => {
   const [activeStep, setActiveStep] = useState(0);
-  const chapterRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const chapterRefs = useRef<(HTMLElement | null)[]>([]);
 
   useEffect(() => {
     const handleScrollObserver = () => {
+      if (window.innerWidth <= 960) return;
       const viewportHeight = window.innerHeight;
       const triggerPoint = viewportHeight * 0.45;
 
@@ -115,16 +130,17 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
     };
 
     window.addEventListener('scroll', handleScrollObserver, { passive: true });
-    handleScrollObserver(); // Initial check
+    handleScrollObserver();
 
     return () => window.removeEventListener('scroll', handleScrollObserver);
   }, []);
 
-  const scrollToChapter = (index: number) => {
+  const selectChapter = (index: number, shouldScroll = true) => {
     setActiveStep(index);
+    if (!shouldScroll || window.innerWidth <= 960) return;
     const target = chapterRefs.current[index];
     if (target) {
-      const navOffset = 90;
+      const navOffset = 96;
       const elementPosition = target.getBoundingClientRect().top + window.scrollY;
       window.scrollTo({
         top: elementPosition - navOffset,
@@ -133,66 +149,65 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
     }
   };
 
+  const currentChapter = CHAPTERS[activeStep];
+
   return (
-    <section id="how-it-works" className="story-section">
-      {/* Story Section Header */}
-      <div className="story-intro-container">
-        <div className="story-eyebrow">
-          <IconSparkles size={14} className="eyebrow-icon" />
-          <span>HOW IT WORKS</span>
+    <section id="how-it-works" className="story-section df-ritual-section">
+      <div className="df-section-shell">
+        {/* Editorial Intro */}
+        <div className="df-ritual-intro">
+          <span className="df-section-eyebrow">The Planning Ritual · Six Movements</span>
+          <h2 className="df-section-heading">
+            From an unhurried thought <em>to a day that holds together.</em>
+          </h2>
+          <p className="df-ritual-lead">
+            Most outing tools hand you twenty pins on a map and leave the arithmetic of opening hours, travel buffers,
+            and group budgets to you. Dayform composes the whole sequence.
+          </p>
         </div>
-        <h2 className="story-main-heading">
-          From raw human thought
-          <br />
-          <span className="serif-italic-accent">to verified reality.</span>
-        </h2>
-        <p className="story-intro-lead">
-          Traditional travel and booking apps expect you to do all the heavy lifting: search 20 places,
-          check each website’s operating hours, calculate driving times, and maintain a mental budget.
-          Dayform turns that upside down.
-        </p>
-      </div>
 
-      {/* Scrollytelling Two-Column Layout */}
-      <div className="story-stage-grid">
-        {/* Left Column: Narrative Chapters with Progress Rail */}
-        <div className="story-narrative-column">
-          {/* Progress Indicator Rail */}
-          <div className="story-rail-nav">
-            {CHAPTERS.map((ch, idx) => (
-              <button
-                key={ch.id}
-                type="button"
-                className={`rail-pill ${activeStep === idx ? 'active' : ''}`}
-                onClick={() => scrollToChapter(idx)}
-                aria-label={`Jump to ${ch.tag}`}
-              >
-                <span className="rail-step-num">{ch.stepNumber}</span>
-                <span className="rail-step-label">{ch.tag}</span>
-              </button>
-            ))}
-          </div>
+        {/* Chapter Index Tabs (Accessible on both desktop and mobile without sticky overlap) */}
+        <div className="df-ritual-tabs" role="tablist" aria-label="Planning ritual chapters">
+          {CHAPTERS.map((ch, idx) => (
+            <button
+              key={ch.id}
+              type="button"
+              role="tab"
+              aria-selected={activeStep === idx}
+              className={`df-ritual-tab ${activeStep === idx ? 'is-active' : ''}`}
+              onClick={() => selectChapter(idx, true)}
+            >
+              <span className="df-ritual-tab-num">{ch.stepNumber}</span>
+              <span className="df-ritual-tab-label">{ch.tag}</span>
+            </button>
+          ))}
+        </div>
 
-          {/* Narrative Chapters */}
-          <div className="story-chapters-list">
+        {/* Two-Column Editorial Scrollytelling Layout */}
+        <div className="df-ritual-grid">
+          {/* Left Column: Narrative Chapters */}
+          <div className="df-ritual-chapters">
             {CHAPTERS.map((chapter, index) => (
-              <div
+              <article
                 key={chapter.id}
-                ref={(el) => { chapterRefs.current[index] = el; }}
-                className={`story-chapter-block ${activeStep === index ? 'in-focus' : 'dimmed'}`}
+                ref={(el) => {
+                  chapterRefs.current[index] = el;
+                }}
+                className={`df-ritual-chapter ${activeStep === index ? 'is-active' : ''}`}
+                onClick={() => setActiveStep(index)}
               >
-                <div className="chapter-meta">
-                  <span className="chapter-step-badge">{chapter.stepNumber}</span>
-                  <span className="chapter-tag">{chapter.tag}</span>
+                <div className="df-chapter-kicker-row">
+                  <span className="df-chapter-num">{chapter.stepNumber}</span>
+                  <span className="df-chapter-tag">{chapter.tag}</span>
                 </div>
 
-                <h3 className="chapter-title">{chapter.title}</h3>
-                <p className="chapter-lead">{chapter.lead}</p>
-                <p className="chapter-body">{chapter.body}</p>
+                <h3 className="df-chapter-title">{chapter.title}</h3>
+                <p className="df-chapter-lead">{chapter.lead}</p>
+                <p className="df-chapter-body">{chapter.body}</p>
 
-                <div className="chapter-takeaway">
-                  <span className="takeaway-bullet">→</span>
-                  <span className="takeaway-text">{chapter.keyTakeaway}</span>
+                <div className="df-chapter-takeaway">
+                  <span className="df-takeaway-rule" aria-hidden="true" />
+                  <span>{chapter.keyTakeaway}</span>
                 </div>
 
                 <div className="chapter-step-nav-row">
@@ -200,7 +215,10 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                     <button
                       type="button"
                       className="btn-story-step prev"
-                      onClick={() => scrollToChapter(index - 1)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectChapter(index - 1, true);
+                      }}
                     >
                       ← {CHAPTERS[index - 1].tag}
                     </button>
@@ -209,7 +227,10 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                     <button
                       type="button"
                       className="btn-story-step next"
-                      onClick={() => scrollToChapter(index + 1)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectChapter(index + 1, true);
+                      }}
                     >
                       Next: {CHAPTERS[index + 1].tag} →
                     </button>
@@ -217,125 +238,130 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                     <button
                       type="button"
                       className="btn-story-step cta"
-                      onClick={() => onStartPlanning()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onStartPlanning();
+                      }}
                     >
-                      Plan your day now →
+                      Shape your own day →
                     </button>
                   )}
                 </div>
-              </div>
+              </article>
             ))}
           </div>
-        </div>
 
-        {/* Right Column: Sticky Visual Morphing Stage */}
-        <div className="story-visual-column">
-          <div className="story-sticky-stage">
-            <div className="stage-device-frame">
-              {/* Stage Top Bar */}
-              <div className="stage-top-bar">
-                <div className="stage-dots">
-                  <span className="dot" />
-                  <span className="dot" />
-                  <span className="dot" />
+          {/* Right Column: Editorial Folio Plate (Zero macOS dots) */}
+          <div className="df-ritual-stage-col">
+            <div className="df-ritual-sticky-plate">
+              <div className="df-plate-photo-banner">
+                <img
+                  src={currentChapter.moodImage}
+                  alt={currentChapter.moodCaption}
+                  width={720}
+                  height={260}
+                  decoding="async"
+                  className="df-plate-photo-img"
+                />
+                <div className="df-plate-photo-overlay">
+                  <span className="df-plate-folio-tag">{currentChapter.moodCaption}</span>
                 </div>
-                <div className="stage-title-pill">
-                  <span className="stage-pulse-dot" />
-                  <span>Dayform · {CHAPTERS[activeStep].tag}</span>
+              </div>
+
+              <div className="df-plate-header">
+                <div className="df-plate-title-group">
+                  <span className="df-plate-dot" aria-hidden="true" />
+                  <span className="df-plate-title">Dayform Atelier · {currentChapter.tag}</span>
                 </div>
                 <div className="stage-step-controls">
                   <button
                     type="button"
                     className="stage-step-btn"
-                    onClick={() => activeStep > 0 && scrollToChapter(activeStep - 1)}
+                    onClick={() => activeStep > 0 && selectChapter(activeStep - 1, false)}
                     disabled={activeStep === 0}
-                    aria-label="Previous scene"
+                    aria-label="Previous movement"
                   >
                     ‹
                   </button>
-                  <span className="stage-step-tag">
-                    0{activeStep + 1} / 06
-                  </span>
+                  <span className="df-plate-counter">0{activeStep + 1} / 06</span>
                   <button
                     type="button"
                     className="stage-step-btn"
-                    onClick={() => activeStep < CHAPTERS.length - 1 && scrollToChapter(activeStep + 1)}
+                    onClick={() => activeStep < CHAPTERS.length - 1 && selectChapter(activeStep + 1, false)}
                     disabled={activeStep === CHAPTERS.length - 1}
-                    aria-label="Next scene"
+                    aria-label="Next movement"
                   >
                     ›
                   </button>
                 </div>
               </div>
 
-              {/* Dynamic Stage Canvas — Morphs with activeStep */}
-              <div className="stage-canvas-content">
-                {/* Scene 1: The Human Intention */}
+              <div className="stage-canvas-content df-plate-body">
+                {/* Scene 1 */}
                 <div className={`scene-visual scene-1 ${activeStep === 0 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Raw Human Input</div>
+                  <div className="scene-label">Example Outing Brief</div>
                   <div className="intention-mock-bubble">
                     <p className="intention-text">
-                      “I want to do something fun this <span className="highlight-tag">Saturday</span> with{' '}
+                      “Something unhurried this <span className="highlight-tag">Saturday</span> with{' '}
                       <span className="highlight-tag">4 friends</span> in{' '}
                       <span className="highlight-tag">Cape Town</span> under{' '}
                       <span className="highlight-tag">R500</span> total.”
                     </p>
-                    <span className="typing-cursor-line" />
                   </div>
 
                   <div className="intention-tags-row">
                     <span className="intent-chip">
-                      <IconCalendar size={13} /> Weekend
+                      <IconCalendar size={13} /> Saturday window
                     </span>
                     <span className="intent-chip">
-                      <IconUsers size={13} /> Small Group
+                      <IconUsers size={13} /> Group of 4
                     </span>
                     <span className="intent-chip">
-                      <IconWallet size={13} /> Strict Ceiling
+                      <IconWallet size={13} /> R500 ceiling
                     </span>
                   </div>
 
                   <div className="scene-hint-box">
                     <IconSparkles size={14} className="hint-icon" />
-                    <span>No structured form fields needed. Natural speech parsed directly.</span>
+                    <span>Illustrative walkthrough · Real plans query verified options live.</span>
                   </div>
                 </div>
 
-                {/* Scene 2: Structured Context Extraction */}
+                {/* Scene 2 */}
                 <div className={`scene-visual scene-2 ${activeStep === 1 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Extracted Structured Context</div>
+                  <div className="scene-label">Resolved Planning Geometry</div>
                   <div className="context-cards-matrix">
                     <div className="context-metric-cell">
                       <div className="metric-header">
                         <IconCalendar size={14} />
-                        <span>WHEN</span>
+                        <span>Window</span>
                       </div>
-                      <div className="metric-val">Saturday afternoon</div>
-                      <div className="metric-sub">Target start: 11:00 AM</div>
+                      <div className="metric-val">Saturday · 11:00</div>
+                      <div className="metric-sub">Afternoon pacing</div>
                     </div>
 
                     <div className="context-metric-cell">
                       <div className="metric-header">
                         <IconMapPin size={14} />
-                        <span>WHERE</span>
+                        <span>Area</span>
                       </div>
-                      <div className="metric-val">Cape Town</div>
-                      <div className="metric-sub">City Bowl & Waterfront</div>
+                      <div className="metric-val">City Bowl</div>
+                      <div className="metric-sub">Walkable cluster</div>
                     </div>
 
                     <div className="context-metric-cell">
                       <div className="metric-header">
                         <IconUsers size={14} />
-                        <span>WHO</span>
+                        <span>Company</span>
                       </div>
-                      <div className="metric-val">4 people</div>
-                      <div className="metric-sub">Social pacing</div>
+                      <div className="metric-val">4 guests</div>
+                      <div className="metric-sub">Shared table pace</div>
                     </div>
 
                     <div className="context-metric-cell highlight">
                       <div className="metric-header">
                         <IconWallet size={14} />
-                        <span>BUDGET CEILING</span>
+                        <span>Ceiling</span>
                       </div>
                       <div className="metric-val">R500 total</div>
                       <div className="metric-sub">~R125 per person</div>
@@ -344,13 +370,13 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
 
                   <div className="scene-status-pill green">
                     <IconCheck size={14} />
-                    <span>Context constraints locked · Feasibility verified</span>
+                    <span>Constraints locked before candidate scoring</span>
                   </div>
                 </div>
 
-                {/* Scene 3: Evaluating Places & Live Hours */}
+                {/* Scene 3 */}
                 <div className={`scene-visual scene-3 ${activeStep === 2 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Evaluating Real-World Options</div>
+                  <div className="scene-label">Illustrative Candidate Check</div>
                   <div className="candidates-list-preview">
                     <div className="candidate-preview-item match">
                       <div className="item-icon-box">
@@ -358,13 +384,12 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="item-info">
                         <div className="item-name-row">
-                          <span className="item-name">Truth Coffee Roasting</span>
-                          <span className="item-score">Great match</span>
+                          <span className="item-name">Morning Roastery Stop</span>
+                          <span className="item-score">Fits window</span>
                         </div>
                         <div className="item-badge-row">
-                          <span className="item-badge open">Open until 18:00</span>
+                          <span className="item-badge open">Hours verified</span>
                           <span className="item-badge cost">~R140</span>
-                          <span className="item-badge distance">0.8km</span>
                         </div>
                       </div>
                       <IconCheckCircle size={16} className="item-check" />
@@ -376,13 +401,12 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="item-info">
                         <div className="item-name-row">
-                          <span className="item-name">Zeitz MOCAA & Waterfront</span>
-                          <span className="item-score">Scenic highlight</span>
+                          <span className="item-name">Gallery & Harbour Walk</span>
+                          <span className="item-score">Walkable</span>
                         </div>
                         <div className="item-badge-row">
-                          <span className="item-badge open">Open until 18:00</span>
-                          <span className="item-badge free">Free Entry / Public</span>
-                          <span className="item-badge distance">1.4km</span>
+                          <span className="item-badge free">Public precinct</span>
+                          <span className="item-badge distance">1.4 km</span>
                         </div>
                       </div>
                       <IconCheckCircle size={16} className="item-check" />
@@ -394,11 +418,11 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="item-info">
                         <div className="item-name-row">
-                          <span className="item-name">Honest Chocolate Cafe</span>
-                          <span className="item-score">Budget friendly</span>
+                          <span className="item-name">Courtyard Cacao & Tea</span>
+                          <span className="item-score">In budget</span>
                         </div>
                         <div className="item-badge-row">
-                          <span className="item-badge open">Open until 20:00</span>
+                          <span className="item-badge open">Open afternoon</span>
                           <span className="item-badge cost">~R280</span>
                         </div>
                       </div>
@@ -407,15 +431,19 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                   </div>
 
                   <div className="evaluation-tally">
-                    <span className="tally-item">Candidate total: <strong>R420</strong></span>
+                    <span className="tally-item">
+                      Planned: <strong>R420</strong>
+                    </span>
                     <span className="tally-dot">·</span>
-                    <span className="tally-item under"><strong>R80 under budget</strong></span>
+                    <span className="tally-item under">
+                      <strong>R80 headroom preserved</strong>
+                    </span>
                   </div>
                 </div>
 
-                {/* Scene 4: The Resolved Timed Itinerary */}
+                {/* Scene 4 */}
                 <div className={`scene-visual scene-4 ${activeStep === 3 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Assembled Coherent Itinerary</div>
+                  <div className="scene-label">Chronological Sequence</div>
                   <div className="timeline-mock-track">
                     <div className="mock-stop-node">
                       <div className="stop-time-col">
@@ -424,15 +452,14 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="stop-marker" />
                       <div className="stop-card">
-                        <div className="stop-title">Truth Coffee Roasting</div>
-                        <div className="stop-desc">Kick off with artisanal coffee and briefing</div>
-                        <div className="stop-meta">Cape Town City Centre · ~R140</div>
+                        <div className="stop-title">01 · Roastery Kick-off</div>
+                        <div className="stop-desc">Coffee & unhurried arrival</div>
                       </div>
                     </div>
 
                     <div className="mock-transit-gap">
                       <span className="gap-line" />
-                      <span className="gap-label">15 min scenic stroll</span>
+                      <span className="gap-label">15 min walk</span>
                       <span className="gap-line" />
                     </div>
 
@@ -443,9 +470,8 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="stop-marker" />
                       <div className="stop-card">
-                        <div className="stop-title">Zeitz MOCAA & Silo District</div>
-                        <div className="stop-desc">Contemporary art & harbor architecture</div>
-                        <div className="stop-meta">Silo District · Free / Public areas</div>
+                        <div className="stop-title">02 · Cultural Anchor</div>
+                        <div className="stop-desc">Architecture & harbour promenade</div>
                       </div>
                     </div>
 
@@ -462,37 +488,21 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                       </div>
                       <div className="stop-marker" />
                       <div className="stop-card">
-                        <div className="stop-title">Honest Chocolate Cafe</div>
-                        <div className="stop-desc">Craft chocolate treats and courtyard chat</div>
-                        <div className="stop-meta">Wale Street · ~R280 for group</div>
+                        <div className="stop-title">03 · Courtyard Sweet Stop</div>
+                        <div className="stop-desc">Artisanal treats within R500 ceiling</div>
                       </div>
                     </div>
                   </div>
-
-                  <div className="itinerary-summary-bar">
-                    <span>3 Stops · 4 hours · R420 total (R80 buffer)</span>
-                  </div>
                 </div>
 
-                {/* Scene 5: Conversational Adaptation */}
+                {/* Scene 5 */}
                 <div className={`scene-visual scene-5 ${activeStep === 4 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Adaptive Recalibration</div>
-
-                  {/* Incoming user tweak */}
+                  <div className="scene-label">Minimal Adaptation Diff</div>
                   <div className="tweak-incoming-bubble">
                     <div className="tweak-avatar">You</div>
-                    <div className="tweak-bubble-body">
-                      “Actually, we’re running 45 minutes late.”
-                    </div>
+                    <div className="tweak-bubble-body">“We are running 45 minutes late.”</div>
                   </div>
 
-                  {/* Adaptation Diff Banner */}
-                  <div className="adaptation-event-banner">
-                    <IconSparkles size={14} className="sparkle-amber" />
-                    <span>Timeline re-sequenced · Downstream times adjusted</span>
-                  </div>
-
-                  {/* Diff representation */}
                   <div className="diff-timeline-preview">
                     <div className="diff-row">
                       <div className="diff-time-pair">
@@ -501,11 +511,10 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                         <span className="new-time">11:45</span>
                       </div>
                       <div className="diff-info">
-                        <span className="diff-name">Truth Coffee</span>
-                        <span className="diff-tag shift">+45m shift</span>
+                        <span className="diff-name">Stop 01</span>
+                        <span className="diff-tag shift">Shifted +45m</span>
                       </div>
                     </div>
-
                     <div className="diff-row">
                       <div className="diff-time-pair">
                         <span className="old-time">12:15</span>
@@ -513,11 +522,10 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                         <span className="new-time">13:00</span>
                       </div>
                       <div className="diff-info">
-                        <span className="diff-name">Zeitz MOCAA</span>
-                        <span className="diff-tag shift">+45m shift</span>
+                        <span className="diff-name">Stop 02</span>
+                        <span className="diff-tag shift">Shifted +45m</span>
                       </div>
                     </div>
-
                     <div className="diff-row">
                       <div className="diff-time-pair">
                         <span className="old-time">14:00</span>
@@ -525,52 +533,46 @@ export const LandingStory: React.FC<LandingStoryProps> = ({ onStartPlanning }) =
                         <span className="new-time">14:45</span>
                       </div>
                       <div className="diff-info">
-                        <span className="diff-name">Honest Chocolate</span>
-                        <span className="diff-tag verified">Verified open until 20:00</span>
+                        <span className="diff-name">Stop 03</span>
+                        <span className="diff-tag verified">Still within closing hours</span>
                       </div>
                     </div>
                   </div>
-
-                  <div className="scene-status-pill green">
-                    <IconCheck size={14} />
-                    <span>Opening hours verified · Schedule preserved without conflict</span>
-                  </div>
                 </div>
 
-                {/* Scene 6: Real-World Execution & CTA */}
+                {/* Scene 6 */}
                 <div className={`scene-visual scene-6 ${activeStep === 5 ? 'active' : 'inactive'}`}>
-                  <div className="scene-label">Execution & Live Action</div>
-
+                  <div className="scene-label">Saved Itinerary Companion</div>
                   <div className="execution-action-preview">
                     <div className="exec-card">
                       <div className="exec-header">
-                        <div className="exec-title">Active Step: Truth Coffee Roasting</div>
-                        <span className="live-pulse-badge">Verified Open</span>
+                        <div className="exec-title">Saved & Ready on Mobile</div>
+                        <span className="live-pulse-badge">Directions linked</span>
                       </div>
 
                       <div className="exec-buttons-row">
-                        <button type="button" className="mock-exec-btn primary">
+                        <span className="mock-exec-btn primary">
                           <IconNavigation size={13} />
                           <span>Google Maps</span>
-                        </button>
-                        <button type="button" className="mock-exec-btn">
+                        </span>
+                        <span className="mock-exec-btn">
                           <IconPhone size={13} />
-                          <span>Call Venue</span>
-                        </button>
+                          <span>Venue details</span>
+                        </span>
                       </div>
                     </div>
 
                     <div className="cta-invitation-box">
-                      <h4 className="cta-box-title">Ready to plan your next outing?</h4>
+                      <h4 className="cta-box-title">Ready to compose your own outing?</h4>
                       <p className="cta-box-desc">
-                        No accounts to sign up for. No credit cards. Try an intention right now.
+                        No registration wall—begin with a single sentence in the composer above.
                       </p>
                       <button
                         type="button"
-                        className="cta-action-button"
+                        className="df-btn-primary-forest"
                         onClick={() => onStartPlanning()}
                       >
-                        <span>Start your plan now</span>
+                        <span>Go to planning composer</span>
                         <IconArrowRight size={15} />
                       </button>
                     </div>

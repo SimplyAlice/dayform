@@ -2,18 +2,23 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { StageFrame } from './components/StageFrame';
 import type { StageNumber } from './utils/stages';
 import { Navigation } from './components/Navigation';
+import type { AppViewMode } from './components/Navigation';
 import { IntentInput } from './components/IntentInput';
-import type { IntentInputHandle } from './components/IntentInput';
+import type { IntentInputHandle, IntentSubmitRouteMeta } from './components/IntentInput';
 import { LandingStory } from './components/LandingStory';
 import { CapabilitiesSection } from './components/CapabilitiesSection';
 import { ProposedPlan } from './components/ProposedPlan';
 import type { PlanItemCandidateSelection, PlanConfirmMeta } from './components/ProposedPlan';
 import { PlanSummary } from './components/PlanSummary';
 import { PlanLibrary } from './components/PlanLibrary';
+import { HomeJournalSection } from './components/HomeJournalSection';
+import { HomeDiscoveryGateway } from './components/HomeDiscoveryGateway';
+import { DiscoveryExperience } from './components/DiscoveryExperience';
 import { Footer } from './components/Footer';
 import {
   createPlanFromIntent,
   getPlan,
+  listPlans,
   getPlanRecommendations,
   addOptionToPlan,
   proposePlanAdaptation,
@@ -43,7 +48,15 @@ import type {
   PlanAdaptationRead,
   SelectOptionRequest,
 } from './types/planning';
-import { IconAlertCircle, IconX, IconArrowLeft, IconPlus } from './components/Icons';
+import {
+  IconAlertCircle,
+  IconX,
+  IconArrowLeft,
+  IconArrowRight,
+  IconMapPin,
+  IconNavigation,
+  IconPlus,
+} from './components/Icons';
 // The Dayform visual system layers on top of the original stylesheet: the
 // shared language first, then the M18 surfaces that use it.
 import './styles.css';
@@ -52,6 +65,8 @@ import './styles/surfaces.css';
 import './styles/cinematic.css';
 import './styles/scenes.css';
 import './styles/execution.css';
+import './styles/art-of-going-out.css';
+import './styles/discovery-experience.css';
 
 export const App: React.FC = () => {
   const [initialWorkspace] = useState(() => loadPersistedWorkspaceState());
@@ -65,17 +80,50 @@ export const App: React.FC = () => {
   const [lastIntentRequest, setLastIntentRequest] = useState<{
     intent: string;
     origin?: string;
+    destinationArea?: string | null;
     startTime?: string;
     transportPreference?: string;
     options?: CreatePlanFromIntentOptions;
   } | null>(null);
+  const [discoverySeedCollectionId, setDiscoverySeedCollectionId] = useState<string | null>(null);
 
-  useEffect(() => {
-    void warmupBackendSession();
+  const [savedPlans, setSavedPlans] = useState<PlanRead[]>([]);
+  const [isLoadingSavedPlans, setIsLoadingSavedPlans] = useState<boolean>(true);
+
+  const refreshSavedPlans = useCallback(async () => {
+    try {
+      const data = await listPlans();
+      const safeList = Array.isArray(data)
+        ? data.filter((p): p is PlanRead => Boolean(p && typeof p.id === 'string'))
+        : [];
+      const sorted = [...safeList].sort((a, b) => {
+        const tA = new Date(b.created_at || '').getTime() || 0;
+        const tB = new Date(a.created_at || '').getTime() || 0;
+        return tA - tB;
+      });
+      setSavedPlans(sorted);
+    } catch {
+      // Non-blocking on home screen if backend is warming up
+    } finally {
+      setIsLoadingSavedPlans(false);
+    }
   }, []);
 
-  const [viewMode, setViewMode] = useState<'landing' | 'workspace' | 'library'>(() => {
+  useEffect(() => {
+    let active = true;
+    void warmupBackendSession().finally(() => {
+      if (active) {
+        void refreshSavedPlans();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshSavedPlans]);
+
+  const [viewMode, setViewMode] = useState<AppViewMode>(() => {
     if (typeof window !== 'undefined') {
+      if (window.location.pathname === '/discover') return 'discover';
       if (window.location.pathname === '/library') return 'library';
       if (window.location.pathname === '/workspace') {
         if (initialWorkspace?.currentPlan) {
@@ -92,9 +140,16 @@ export const App: React.FC = () => {
     return 'landing';
   });
 
-  const handleSwitchView = useCallback((mode: 'landing' | 'workspace' | 'library') => {
+  const handleSwitchView = useCallback((mode: AppViewMode) => {
     setViewMode(mode);
-    const targetPath = mode === 'library' ? '/library' : mode === 'workspace' ? '/workspace' : '/';
+    const targetPath =
+      mode === 'discover'
+        ? '/discover'
+        : mode === 'library'
+          ? '/library'
+          : mode === 'workspace'
+            ? '/workspace'
+            : '/';
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, '', targetPath);
     }
@@ -103,7 +158,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     const handlePopState = () => {
       const path = window.location.pathname;
-      if (path === '/library') {
+      if (path === '/discover') {
+        setViewMode('discover');
+      } else if (path === '/library') {
         setViewMode('library');
       } else if (path === '/workspace') {
         if (currentPlan) {
@@ -214,7 +271,8 @@ export const App: React.FC = () => {
     origin?: string,
     startTime?: string,
     transportPreference?: string,
-    options?: CreatePlanFromIntentOptions
+    options?: CreatePlanFromIntentOptions,
+    routeMeta?: IntentSubmitRouteMeta
   ) => {
     startPlanning();
     setErrorMessage(null);
@@ -222,7 +280,14 @@ export const App: React.FC = () => {
     setIsConfirmed(false);
     setProposedItinerary(null);
     setSubmittedIntent(intent);
-    setLastIntentRequest({ intent, origin, startTime, transportPreference, options });
+    setLastIntentRequest({
+      intent,
+      origin,
+      destinationArea: routeMeta?.destinationArea ?? null,
+      startTime,
+      transportPreference,
+      options,
+    });
     clearPersistedWorkspaceState();
     handleSwitchView('workspace');
 
@@ -315,7 +380,11 @@ export const App: React.FC = () => {
         lastIntentRequest.origin,
         lastIntentRequest.startTime,
         lastIntentRequest.transportPreference,
-        lastIntentRequest.options
+        lastIntentRequest.options,
+        {
+          rawIntent: lastIntentRequest.intent,
+          destinationArea: lastIntentRequest.destinationArea,
+        }
       );
       return;
     }
@@ -541,6 +610,7 @@ export const App: React.FC = () => {
       const refreshed = await getPlan(currentPlan.id);
       setCurrentPlan(refreshed);
       setIsConfirmed(true);
+      void refreshSavedPlans();
 
       // The saved day is the last scene; go there rather than to the top.
       moveToScene(6, 100);
@@ -646,30 +716,88 @@ export const App: React.FC = () => {
         }
       : currentPlan;
 
+  const handleLoadSuggestionIntoComposer = useCallback(
+    (promptText: string) => {
+      if (viewMode !== 'landing') {
+        handleSwitchView('landing');
+        setTimeout(() => {
+          intentInputRef.current?.setIntent(promptText);
+        }, 120);
+      } else {
+        intentInputRef.current?.setIntent(promptText);
+      }
+    },
+    [viewMode, handleSwitchView]
+  );
+
+  const handleOpenDiscovery = useCallback(
+    (options?: { collectionId?: string }) => {
+      setDiscoverySeedCollectionId(options?.collectionId ?? null);
+      handleSwitchView('discover');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [handleSwitchView]
+  );
+
+  const handleStartPlanFromDiscovery = useCallback(
+    (options: { prompt: string; destinationArea?: string; advanceToLocations?: boolean }) => {
+      const applyBrief = () => {
+        if (!options.prompt) {
+          intentInputRef.current?.focus();
+          return;
+        }
+        if (intentInputRef.current?.setBrief) {
+          intentInputRef.current.setBrief({
+            intent: options.prompt,
+            destinationArea: options.destinationArea,
+            openDecisionStep: options.advanceToLocations,
+          });
+        } else {
+          intentInputRef.current?.setIntent(options.prompt);
+        }
+      };
+
+      if (viewMode !== 'landing') {
+        handleSwitchView('landing');
+        setTimeout(applyBrief, 120);
+      } else {
+        applyBrief();
+      }
+    },
+    [viewMode, handleSwitchView]
+  );
+
+  const activeOriginLabel =
+    currentPlan?.understanding?.origin ||
+    currentPlan?.context?.origin ||
+    lastIntentRequest?.origin ||
+    null;
+  const activeDestinationLabel =
+    (currentPlan?.understanding && !currentPlan.understanding.location_is_inferred
+      ? currentPlan.understanding.location
+      : null) ||
+    currentPlan?.context?.location ||
+    lastIntentRequest?.destinationArea ||
+    null;
+
   const hasActivePlan = Boolean(currentPlan || isPlanning);
-
-
 
   return (
     <div className={`product-canvas ${viewMode === 'workspace' ? 'workspace-canvas' : ''}`}>
-      {/* Decorative ambient emoji layer removed for clean editorial presentation */}
-
-      {/* The running folio: six scenes, always in the same order.
-
-          It stays out of the way on the landing screen, which already tells the
-          same six-stage story in the user's own words. The folio is for people
-          who are actually inside the day — it appears the moment the story
-          starts, and from then on it is the only place the six stages are named,
-      {/* The running folio (StageRail) omitted from workspace to preserve focused consumer UX */}
-
-      {/* Top Floating Navigation */}
+      {/* Top Editorial Navigation */}
       <Navigation
         hasActivePlan={hasActivePlan}
         isPlanning={isPlanning}
         onNewPlan={handleStartNew}
         onFocusInput={handleFocusHeroInput}
         viewMode={viewMode}
-        onSwitchView={handleSwitchView}
+        onSwitchView={(mode) => {
+          handleSwitchView(mode);
+          if (mode === 'landing') {
+            void refreshSavedPlans();
+          }
+        }}
+        savedPlansCount={savedPlans.length}
       />
 
       {/* Main Experience Flow */}
@@ -713,19 +841,69 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* Cinematic Hero & Command Surface */}
+            {/* Cinematic Hero, Planning Composer & Quick Inspiration Gallery */}
             <IntentInput
               ref={intentInputRef}
               onSubmit={handleIntentSubmit}
               isLoading={isPlanning}
+              onOpenDiscovery={() => handleOpenDiscovery()}
             />
 
-            {/* Sticky Scroll Storytelling Section (6 Chapters) */}
+            {/* Cape Town Discovery Gateway (85 Curated Places & 14 Collections) */}
+            <HomeDiscoveryGateway
+              onOpenDiscovery={handleOpenDiscovery}
+              onPlanAroundDestination={(dest) =>
+                handleStartPlanFromDiscovery({
+                  prompt: dest.suggestedPlanPrompt,
+                  destinationArea: dest.plannerAreaToken,
+                  advanceToLocations: true,
+                })
+              }
+            />
+
+            {/* Real-Data Outing Journal & Cape Town Field Notes */}
+            <HomeJournalSection
+              savedPlans={savedPlans}
+              isLoadingPlans={isLoadingSavedPlans}
+              hasActivePlan={hasActivePlan}
+              activeIntent={submittedIntent}
+              onResumeActivePlan={() => handleSwitchView('workspace')}
+              onOpenSavedPlan={handleOpenSavedPlan}
+              onOpenLibrary={() => handleSwitchView('library')}
+              onUseSuggestion={handleLoadSuggestionIntoComposer}
+            />
+
+            {/* Editorial Planning Ritual (6 Movements) */}
             <LandingStory onStartPlanning={handleFocusHeroInput} />
 
-            {/* Engine Architecture & Capabilities Grid */}
+            {/* Editorial Craft & Reliability Showcase */}
             <CapabilitiesSection onStartPlanning={handleFocusHeroInput} />
           </div>
+        )}
+
+        {/* =========================================================================
+            VIEW MODE 1B: IMMERSIVE CAPE TOWN DISCOVERY FIELD GUIDE
+            ========================================================================= */}
+        {viewMode === 'discover' && (
+          <DiscoveryExperience
+            key={discoverySeedCollectionId || 'all-discovery'}
+            initialCollectionId={discoverySeedCollectionId}
+            onStartPlanWithBrief={handleStartPlanFromDiscovery}
+            hasActivePlan={hasActivePlan}
+            onResumeActivePlan={() => {
+              handleSwitchView('workspace');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onWeaveIntoActivePlan={
+              currentPlan
+                ? (dest) => {
+                    handleSwitchView('workspace');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                    void handleTweakPlan(`Include ${dest.name} in ${dest.plannerAreaToken}`);
+                  }
+                : undefined
+            }
+          />
         )}
 
         {/* =========================================================================
@@ -747,11 +925,32 @@ export const App: React.FC = () => {
                 <span>Back</span>
               </button>
 
-              <p className="workspace-intent-display">
-                <span className="intent-display-text" title={submittedIntent}>
-                  “{submittedIntent}”
-                </span>
-              </p>
+              <div className="workspace-intent-cluster">
+                <p className="workspace-intent-display">
+                  <span className="intent-display-text" title={submittedIntent}>
+                    “{submittedIntent}”
+                  </span>
+                </p>
+                {(activeOriginLabel || activeDestinationLabel) && (
+                  <div className="workspace-route-badges" aria-label="Planned route">
+                    {activeOriginLabel && (
+                      <span className="workspace-route-pill is-origin">
+                        <IconNavigation size={11} />
+                        <span>From {activeOriginLabel}</span>
+                      </span>
+                    )}
+                    {activeOriginLabel && activeDestinationLabel && (
+                      <IconArrowRight size={11} className="workspace-route-arrow" />
+                    )}
+                    {activeDestinationLabel && (
+                      <span className="workspace-route-pill is-destination">
+                        <IconMapPin size={11} />
+                        <span>To {activeDestinationLabel}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -889,14 +1088,21 @@ export const App: React.FC = () => {
             <PlanLibrary
               onOpenPlan={handleOpenSavedPlan}
               onNewPlan={handleStartNew}
+              onStartWithPrompt={handleLoadSuggestionIntoComposer}
+              onPlansCountChange={(count) => {
+                if (count !== savedPlans.length) {
+                  void refreshSavedPlans();
+                }
+              }}
             />
           </div>
         )}
       </main>
 
-      {/* Edge-to-Edge Solid Black Editorial Footer */}
+      {/* Edge-to-Edge Solid Editorial Footer */}
       <Footer
         onStartPlanning={viewMode === 'landing' ? handleFocusHeroInput : handleStartNew}
+        onOpenDiscovery={() => handleOpenDiscovery()}
         onOpenLibrary={() => handleSwitchView('library')}
       />
     </div>

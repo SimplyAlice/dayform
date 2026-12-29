@@ -12,7 +12,7 @@
 
 .saved-plan-container .df-scene-title em {
   font-style: italic;
-  color: var(--color-coral);
+  color: var(--df-forest-soft, #224a38);
 }
 
 .saved-plan-container .saved-plan-header {
@@ -24,11 +24,11 @@
 .saved-plan-container .saved-plan-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(26px, 3.2vw, 38px);
-  font-weight: 400;
+  font-size: clamp(28px, 3.4vw, 42px);
+  font-weight: 500;
   line-height: 1.1;
   letter-spacing: -0.02em;
-  color: #ffffff;
+  color: var(--df-forest, #183629);
 }
 
 .saved-plan-container .saved-plan-summary {
@@ -36,7 +36,7 @@
   font-family: var(--font-display);
   font-style: italic;
   font-size: var(--df-text-lead);
-  color: var(--color-coral);
+  color: var(--df-forest-soft, #224a38);
 }
 
 .saved-plan-container .saved-plan-stored-title {
@@ -44,13 +44,13 @@
   font-size: var(--df-text-micro);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--color-butter);
+  color: var(--text-tertiary);
 }
 
 .saved-plan-container .saved-plan-intention {
   margin: var(--df-space-3) 0 0;
-  font-size: var(--df-text-meta);
-  color: rgba(255, 255, 255, 0.85);
+  font-size: var(--df-text-body);
+  color: var(--text-secondary);
 }
 
 /* The status ribbon is a status, not a title. */
@@ -78,16 +78,16 @@
 }
 
 .saved-plan-container .contextual-action-btn.is-primary {
-  background: var(--text-primary);
-  border: 1px solid var(--text-primary);
-  color: #fff;
+  background: var(--df-forest, #183629);
+  border: 1px solid var(--df-forest, #183629);
+  color: var(--df-warm-white, #FCFAF5);
   font-weight: 600;
-  padding: 10px 17px;
+  padding: 10px 18px;
 }
 
 .saved-plan-container .contextual-action-btn.is-primary:hover:not(:disabled) {
-  background: var(--color-coral);
-  border-color: var(--color-coral);
+  background: var(--df-forest-hover, #11271e);
+  border-color: var(--df-forest-hover, #11271e);
 }
 
 .saved-plan-container .contextual-action-btn.is-secondary {
@@ -135,9 +135,9 @@
 .saved-plan-container .saved-adaptation-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(19px, 2.1vw, 24px);
-  font-weight: 400;
-  color: #ffffff;
+  font-size: clamp(22px, 2.3vw, 28px);
+  font-weight: 500;
+  color: var(--df-forest, #183629);
 }
 
 .saved-plan-container .saved-adaptation-subtitle {
@@ -184,11 +184,11 @@
 
 .saved-plan-container .saved-budget-card {
   margin-top: var(--df-space-5);
-  padding: 18px 22px;
-  background: #ffffff;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
-  border-radius: var(--radius-lg, 12px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  padding: 20px 24px;
+  background: var(--df-warm-white, #FCFAF5);
+  border: 1px solid var(--border-hairline, rgba(24, 54, 41, 0.14));
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--shadow-subtle);
 }
 
 .saved-plan-container .saved-budget-header {
@@ -201,9 +201,9 @@
 .saved-plan-container .saved-budget-kicker {
   font-size: var(--df-text-micro, 11px);
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--color-coral, #ea580c);
+  color: var(--df-forest, #183629);
 }
 
 .saved-plan-container .saved-budget-status-pill {
@@ -211,6 +211,8 @@
   font-weight: 600;
   padding: 3px 10px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .saved-plan-container .saved-budget-status-pill.is-under {
@@ -249,19 +251,19 @@
 .saved-plan-container .saved-cell-val {
   font-size: 18px;
   font-weight: 700;
-  color: #111827;
+  color: var(--df-charcoal, #252A25);
 }
 
 .saved-plan-container .saved-cell-val.is-primary {
-  color: var(--color-coral, #ea580c);
+  color: var(--df-forest, #183629);
 }
 
 .saved-plan-container .saved-cell-val.is-alert {
-  color: #dc2626;
+  color: var(--df-state-miss, #8f3b3e);
 }
 
 .saved-plan-container .saved-cell-val.is-positive {
-  color: #16a34a;
+  color: var(--df-forest-soft, #224a38);
 }
 
 .saved-plan-container .saved-origin-leg-wrap {
@@ -295,7 +297,7 @@
   gap: 5px;
   font-size: var(--df-text-meta, 13px);
   font-weight: 600;
-  color: var(--color-coral, #ea580c);
+  color: var(--color-coral, #183629);
   text-decoration: none;
 }
 

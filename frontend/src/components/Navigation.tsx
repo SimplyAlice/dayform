@@ -1,13 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { IconArrowRight, IconPlus, IconMenu, IconX } from './Icons';
 
+export type AppViewMode = 'landing' | 'discover' | 'workspace' | 'library';
+
 interface NavigationProps {
   hasActivePlan: boolean;
   isPlanning: boolean;
   onNewPlan: () => void;
   onFocusInput: () => void;
-  viewMode: 'landing' | 'workspace' | 'library';
-  onSwitchView?: (mode: 'landing' | 'workspace' | 'library') => void;
+  viewMode: AppViewMode;
+  onSwitchView?: (mode: AppViewMode) => void;
+  savedPlansCount?: number | null;
 }
 
 export const Navigation: React.FC<NavigationProps> = ({
@@ -17,13 +20,14 @@ export const Navigation: React.FC<NavigationProps> = ({
   onFocusInput,
   viewMode,
   onSwitchView,
+  savedPlansCount,
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => {
-      setIsScrolled(window.scrollY > 30);
+      setIsScrolled(window.scrollY > 24);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -53,7 +57,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   const handleLinkClick = (anchorId: string) => {
     setMobileMenuOpen(false);
-    if ((viewMode === 'workspace' || viewMode === 'library') && onSwitchView) {
+    if (viewMode !== 'landing' && onSwitchView) {
       onSwitchView('landing');
       setTimeout(() => {
         const elem = document.getElementById(anchorId);
@@ -66,11 +70,14 @@ export const Navigation: React.FC<NavigationProps> = ({
     elem?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  const handlePlanClick = () => {
+  const handleWorkspaceClick = () => {
     setMobileMenuOpen(false);
-    if (viewMode === 'workspace') {
+    if (hasActivePlan && onSwitchView) {
+      onSwitchView('workspace');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (viewMode === 'library' && onSwitchView) {
+      return;
+    }
+    if (viewMode !== 'landing' && onSwitchView) {
       onSwitchView('landing');
       setTimeout(() => onFocusInput(), 100);
     } else {
@@ -78,117 +85,122 @@ export const Navigation: React.FC<NavigationProps> = ({
     }
   };
 
-  const handleBrandClick = () => {
+  const handleHomeClick = () => {
     setMobileMenuOpen(false);
-    if (hasActivePlan) {
-      if (onSwitchView) {
-        onSwitchView('landing');
-      } else {
-        onNewPlan();
-      }
-    } else {
-      if (viewMode !== 'landing' && onSwitchView) {
-        onSwitchView('landing');
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (viewMode !== 'landing' && onSwitchView) {
+      onSwitchView('landing');
     }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
     <>
-      <header className={`product-nav ${isScrolled ? 'scrolled' : 'at-top'}`}>
-        <div className="nav-container">
-          {/* Brand Mark */}
-          <div
-            className="brand-group"
-            onClick={handleBrandClick}
-            role="button"
-            tabIndex={0}
-            aria-label="Dayform Homepage"
+      <header className={`product-nav df-editorial-nav ${isScrolled ? 'scrolled' : 'at-top'}`}>
+        <div className="nav-container df-nav-inner">
+          {/* Editorial Wordmark */}
+          <button
+            type="button"
+            className="brand-group df-brand-button"
+            onClick={handleHomeClick}
+            aria-label="Dayform Home — The Art of Going Out"
           >
-            <span className="brand-mark">DAYFORM</span>
-            <span className="brand-badge">Real-World Planning</span>
-          </div>
+            <span className="df-brand-leaf" aria-hidden="true" />
+            <span className="brand-mark df-wordmark">Dayform</span>
+            <span className="brand-badge df-brand-subtitle">The Art of Going Out</span>
+          </button>
 
-          {/* Desktop Nav Links */}
-          <nav className="nav-links-desktop" aria-label="Main Navigation">
+          {/* Desktop Navigation */}
+          <nav className="nav-links-desktop df-nav-links" aria-label="Primary navigation">
             <button
               type="button"
-              className={`nav-link-item ${viewMode === 'landing' ? 'active' : ''}`}
-              onClick={handlePlanClick}
+              className={`nav-link-item df-nav-link ${viewMode === 'landing' ? 'active' : ''}`}
+              aria-current={viewMode === 'landing' ? 'page' : undefined}
+              onClick={handleHomeClick}
             >
-              Plan
+              <span>Home</span>
             </button>
+
             <button
               type="button"
-              className="nav-link-item"
+              className={`nav-link-item df-nav-link ${viewMode === 'discover' ? 'active' : ''}`}
+              aria-current={viewMode === 'discover' ? 'page' : undefined}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onSwitchView?.('discover');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            >
+              <span>Discover Cape Town</span>
+            </button>
+
+            <button
+              type="button"
+              className={`nav-link-item df-nav-link ${viewMode === 'workspace' ? 'active' : ''}`}
+              aria-current={viewMode === 'workspace' ? 'page' : undefined}
+              onClick={handleWorkspaceClick}
+            >
+              {hasActivePlan && <span className="active-plan-dot" aria-hidden="true" />}
+              <span>{hasActivePlan ? 'Active Itinerary' : 'Workspace'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nav-link-item df-nav-link"
               onClick={() => handleLinkClick('how-it-works')}
             >
-              How it works
+              <span>The Ritual</span>
             </button>
+
             <button
               type="button"
-              className="nav-link-item"
+              className="nav-link-item df-nav-link"
               onClick={() => handleLinkClick('capabilities')}
             >
-              Capabilities
+              <span>Craft</span>
             </button>
+
             <button
               type="button"
-              className={`nav-link-item ${viewMode === 'library' ? 'active' : ''}`}
+              className={`nav-link-item df-nav-link ${viewMode === 'library' ? 'active' : ''}`}
+              aria-current={viewMode === 'library' ? 'page' : undefined}
               onClick={() => {
                 setMobileMenuOpen(false);
                 onSwitchView?.('library');
               }}
             >
-              Saved Plans
+              <span>Saved Plans</span>
+              {typeof savedPlansCount === 'number' && savedPlansCount > 0 && (
+                <span className="df-nav-count-pill">{savedPlansCount}</span>
+              )}
             </button>
-            {hasActivePlan && (
-              <button
-                type="button"
-                className="nav-link-item active-plan-link"
-                onClick={() => onSwitchView?.('workspace')}
-              >
-                <span className="active-plan-dot" />
-                <span>Active Plan</span>
-              </button>
-            )}
           </nav>
 
           {/* Right Action Cluster */}
-          <div className="nav-right">
-            {viewMode === 'landing' && (
-              <div className="nav-status-indicator" title="Connected to Dayform Planning Engine">
-                <span className="live-status-dot" />
-                <span className="live-status-label">Engine ready</span>
-              </div>
-            )}
-
+          <div className="nav-right df-nav-actions">
             {hasActivePlan ? (
               <button
                 type="button"
-                className="nav-action-button new-plan"
+                className="nav-action-button df-btn-nav-primary"
                 onClick={onNewPlan}
                 disabled={isPlanning}
               >
                 <IconPlus size={14} />
-                <span>New plan</span>
+                <span>New outing</span>
               </button>
             ) : (
               <button
                 type="button"
-                className="nav-action-button start-plan"
+                className="nav-action-button df-btn-nav-primary"
                 onClick={onFocusInput}
               >
-                <span>Plan it</span>
+                <span>Shape a day</span>
                 <IconArrowRight size={14} className="nav-btn-arrow" />
               </button>
             )}
 
-            {/* Mobile Hamburger Button */}
             <button
               type="button"
-              className="mobile-menu-toggle"
+              className="mobile-menu-toggle df-mobile-toggle"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={mobileMenuOpen}
@@ -199,18 +211,24 @@ export const Navigation: React.FC<NavigationProps> = ({
         </div>
       </header>
 
-      {/* Mobile Drawer Overlay */}
+      {/* Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="mobile-nav-overlay" onClick={() => setMobileMenuOpen(false)}>
-          <div className="mobile-nav-sheet" onClick={(e) => e.stopPropagation()}>
-            <div className="mobile-nav-header">
-              <div className="brand-group" onClick={handleBrandClick}>
-                <span className="brand-mark">DAYFORM</span>
-                <span className="brand-badge">Real-World Planning</span>
-              </div>
+        <div className="mobile-nav-overlay df-mobile-overlay" onClick={() => setMobileMenuOpen(false)}>
+          <div
+            className="mobile-nav-sheet df-mobile-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mobile-nav-header df-mobile-header">
+              <button type="button" className="brand-group df-brand-button" onClick={handleHomeClick}>
+                <span className="df-brand-leaf" aria-hidden="true" />
+                <span className="brand-mark df-wordmark">Dayform</span>
+              </button>
               <button
                 type="button"
-                className="mobile-close-btn"
+                className="mobile-close-btn df-mobile-close"
                 onClick={() => setMobileMenuOpen(false)}
                 aria-label="Close menu"
               >
@@ -218,81 +236,136 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
             </div>
 
-            <div className="mobile-nav-links">
+            <nav className="mobile-nav-links df-mobile-links" aria-label="Mobile navigation">
               <button
                 type="button"
-                className="mobile-nav-item"
-                onClick={handlePlanClick}
+                className={`mobile-nav-item df-mobile-link ${viewMode === 'landing' ? 'highlight' : ''}`}
+                aria-current={viewMode === 'landing' ? 'page' : undefined}
+                onClick={handleHomeClick}
               >
-                <span>Plan an intention</span>
+                <div>
+                  <span className="df-mobile-link-title">Home & Composer</span>
+                  <span className="df-mobile-link-sub">Describe an outing in plain words</span>
+                </div>
                 <IconArrowRight size={16} />
               </button>
+
               <button
                 type="button"
-                className="mobile-nav-item"
-                onClick={() => handleLinkClick('how-it-works')}
+                className={`mobile-nav-item df-mobile-link ${viewMode === 'discover' ? 'highlight' : ''}`}
+                aria-current={viewMode === 'discover' ? 'page' : undefined}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onSwitchView?.('discover');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
               >
-                <span>How it works</span>
+                <div>
+                  <span className="df-mobile-link-title">Discover Cape Town</span>
+                  <span className="df-mobile-link-sub">85 curated places &amp; 14 editorial collections</span>
+                </div>
                 <IconArrowRight size={16} />
               </button>
+
               <button
                 type="button"
-                className="mobile-nav-item"
-                onClick={() => handleLinkClick('capabilities')}
+                className={`mobile-nav-item df-mobile-link ${viewMode === 'workspace' ? 'highlight' : ''}`}
+                aria-current={viewMode === 'workspace' ? 'page' : undefined}
+                onClick={handleWorkspaceClick}
               >
-                <span>Capabilities</span>
+                <div>
+                  <span className="df-mobile-link-title">
+                    {hasActivePlan ? 'Active Itinerary' : 'Planning Workspace'}
+                  </span>
+                  <span className="df-mobile-link-sub">
+                    {hasActivePlan ? 'Return to the day you are shaping' : 'Start shaping a new plan'}
+                  </span>
+                </div>
                 <IconArrowRight size={16} />
               </button>
+
               <button
                 type="button"
-                className={`mobile-nav-item ${viewMode === 'library' ? 'highlight' : ''}`}
+                className={`mobile-nav-item df-mobile-link ${viewMode === 'library' ? 'highlight' : ''}`}
+                aria-current={viewMode === 'library' ? 'page' : undefined}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onSwitchView?.('library');
                 }}
               >
-                <span>Saved Plans</span>
+                <div>
+                  <span className="df-mobile-link-title">
+                    Saved Plans
+                    {typeof savedPlansCount === 'number' && savedPlansCount > 0
+                      ? ` (${savedPlansCount})`
+                      : ''}
+                  </span>
+                  <span className="df-mobile-link-sub">Your personal Cape Town outing archive</span>
+                </div>
                 <IconArrowRight size={16} />
               </button>
-              {hasActivePlan && (
-                <button
-                  type="button"
-                  className="mobile-nav-item highlight"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onSwitchView?.('workspace');
-                  }}
-                >
-                  <span>Return to active plan</span>
-                  <IconArrowRight size={16} />
-                </button>
-              )}
-            </div>
 
-            <div className="mobile-nav-footer">
-              <div className="mobile-engine-status">
-                <span className="live-status-dot" />
-                <span>Live intelligence active</span>
-              </div>
+              <button
+                type="button"
+                className="mobile-nav-item df-mobile-link"
+                onClick={() => handleLinkClick('inspiration-gallery')}
+              >
+                <div>
+                  <span className="df-mobile-link-title">Outing Inspiration</span>
+                  <span className="df-mobile-link-sub">Six curated Cape Town moods</span>
+                </div>
+                <IconArrowRight size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="mobile-nav-item df-mobile-link"
+                onClick={() => handleLinkClick('how-it-works')}
+              >
+                <div>
+                  <span className="df-mobile-link-title">The Ritual</span>
+                  <span className="df-mobile-link-sub">How an intention becomes a timed itinerary</span>
+                </div>
+                <IconArrowRight size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="mobile-nav-item df-mobile-link"
+                onClick={() => handleLinkClick('capabilities')}
+              >
+                <div>
+                  <span className="df-mobile-link-title">Craft & Reliability</span>
+                  <span className="df-mobile-link-sub">Budgets, transitions, and live adjustments</span>
+                </div>
+                <IconArrowRight size={16} />
+              </button>
+            </nav>
+
+            <div className="mobile-nav-footer df-mobile-footer">
+              <p className="df-mobile-colophon">Cape Town · Natural-language itinerary design</p>
               {hasActivePlan ? (
                 <button
                   type="button"
-                  className="mobile-cta-btn"
+                  className="mobile-cta-btn df-btn-forest-full"
                   onClick={() => {
                     setMobileMenuOpen(false);
                     onNewPlan();
                   }}
                 >
                   <IconPlus size={16} />
-                  <span>Start new plan</span>
+                  <span>Start a fresh outing</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="mobile-cta-btn"
-                  onClick={handlePlanClick}
+                  className="mobile-cta-btn df-btn-forest-full"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onFocusInput();
+                  }}
                 >
-                  <span>Start planning now</span>
+                  <span>Shape a day</span>
                   <IconArrowRight size={16} />
                 </button>
               )}

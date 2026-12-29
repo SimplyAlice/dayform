@@ -32,22 +32,21 @@
   --df-text-title: 26px;
   --df-display: clamp(34px, 5.2vw, 62px);
 
-  /* Coverage state colours. Kept beside the existing semantic tokens so the
-     ledger, the journey and the save gate all read as one system. */
-  --df-state-ok: #18794e;
-  --df-state-ok-soft: #ebfbee;
-  --df-state-partial: #b45309;
-  --df-state-partial-soft: #fffbeb;
-  --df-state-miss: #b42318;
-  --df-state-miss-soft: #fef3f2;
-  --df-state-trade: #6b4bb8;
-  --df-state-trade-soft: #f4f0ff;
+  /* Coverage state colours — warm botanical editorial palette. */
+  --df-state-ok: #183629;
+  --df-state-ok-soft: #E4EBDD;
+  --df-state-partial: #7a5c1e;
+  --df-state-partial-soft: #f7f1df;
+  --df-state-miss: #8f3b3e;
+  --df-state-miss-soft: #f9eced;
+  --df-state-trade: #395e78;
+  --df-state-trade-soft: #edf4f9;
 
-  /* The Dayform Light. Warm, editorial, alive. */
-  --df-light-a: #ff4d36;
-  --df-light-b: #ffb03a;
-  --df-light-c: #ffe773;
-  --df-light-d: #b06be8;
+  /* The Dayform Light — soft botanical sage, warm ivory, blush & powder blue. */
+  --df-light-a: #A8B985;
+  --df-light-b: #E9BFC0;
+  --df-light-c: #E4EBDD;
+  --df-light-d: #B9D4E8;
   --df-light-angle: 0deg;
 
   /* Motion. One set of durations so nothing drifts out of step. */
@@ -150,8 +149,8 @@
     var(--df-light-d),
     var(--df-light-a)
   );
-  filter: blur(46px);
-  opacity: 0.3;
+  filter: blur(52px);
+  opacity: 0.24;
   animation: df-light-drift var(--df-drift) linear infinite;
   pointer-events: none;
 }
@@ -261,10 +260,19 @@
 }
 
 /* The ambient world must never sit in front of the day. */
+html,
+body {
+  overflow-x: clip;
+}
+
 .product-main,
 .product-nav {
   position: relative;
   z-index: 1;
+}
+
+.product-main {
+  overflow-x: clip;
 }
 
 /* ==========================================================================

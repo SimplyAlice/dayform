@@ -6,7 +6,7 @@ import {
   IconRefresh,
   IconNavigation,
   IconActivity,
-  IconShield,
+  IconArrowRight,
 } from './Icons';
 
 interface CapabilitiesSectionProps {
@@ -14,97 +14,130 @@ interface CapabilitiesSectionProps {
 }
 
 export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({ onStartPlanning }) => {
-  const capabilities = [
+  const editorialPillars = [
     {
-      icon: <IconSparkles size={20} className="cap-icon-coral" />,
-      tag: 'PARSING',
-      title: 'Implicit Context Extraction',
+      index: '01',
+      tone: 'sage',
+      icon: <IconSparkles size={18} />,
+      kicker: 'Natural Language',
+      title: 'Understands nuance without rigid forms',
       description:
-        'Plain text intention becomes structured reality. Dayform parses dates, time-of-day, group sizes, and budget constraints without making you click through dropdown forms.',
+        'Mention a rainy Saturday, two kids, a quiet corner in Gardens, or an R800 limit. Dayform turns conversational context into clear constraints.',
     },
     {
-      icon: <IconClock size={20} className="cap-icon-coral" />,
-      tag: 'SEQUENCING',
-      title: 'Temporal & Spatial Logic',
+      index: '02',
+      tone: 'powder',
+      icon: <IconClock size={18} />,
+      kicker: 'Chronological Pacing',
+      title: 'Real hours and travel corridors built in',
       description:
-        'Stops aren’t just recommended—they are sequenced logically. Dayform checks travel buffers, realistic stop durations, and verified operating hours so you never face a locked door.',
+        'Every stop is timed alongside walking, MyCiTi/Metrorail transit, or ride-hail legs so you never arrive at a closing kitchen.',
     },
     {
-      icon: <IconRefresh size={20} className="cap-icon-coral" />,
-      tag: 'ADAPTIVE',
-      title: 'Conversational Replanning',
+      index: '03',
+      tone: 'blush',
+      icon: <IconWallet size={18} />,
+      kicker: 'Honest Spend',
+      title: 'Transparent Rand rollups and per-person clarity',
       description:
-        'Life changes. Running 45 minutes late? Need a cheaper alternative? Tell Dayform conversationally and the engine recalibrates your plan while keeping intact stops preserved.',
+        'Known venue costs and transport estimates are tallied against your ceiling—and whenever a price is unverified, Dayform says so plainly.',
     },
     {
-      icon: <IconWallet size={20} className="cap-icon-coral" />,
-      tag: 'BUDGETS',
-      title: 'Deterministic Budget Tracking',
+      index: '04',
+      tone: 'sage',
+      icon: <IconRefresh size={18} />,
+      kicker: 'Gentle Adaptation',
+      title: 'Reworks only what changed',
       description:
-        'Never get surprised by the bill. Dayform tallies real venue price levels and tracks remaining headroom against your strict ceiling, showing transparent per-person breakdowns.',
+        'Ask to make a draft cheaper, shift later, or move indoors. Compare kept, rescheduled, and replaced stops before accepting.',
     },
     {
-      icon: <IconNavigation size={20} className="cap-icon-coral" />,
-      tag: 'EXECUTION',
-      title: 'Real-World Execution',
+      index: '05',
+      tone: 'powder',
+      icon: <IconNavigation size={18} />,
+      kicker: 'On the Ground',
+      title: 'Directions, contacts, and completion tracking',
       description:
-        'One tap opens directions in Google Maps, initiates direct phone calls, or opens venue websites. Check off stops as you complete them to keep your active day organized.',
+        'Saved itineraries surface one-tap Google Maps directions, venue links, and step-by-step checkoffs while you are out.',
     },
     {
-      icon: <IconActivity size={20} className="cap-icon-coral" />,
-      tag: 'MONITORING',
-      title: 'Live Intelligence & Health',
+      index: '06',
+      tone: 'blush',
+      icon: <IconActivity size={18} />,
+      kicker: 'Live Checks',
+      title: 'Weather and schedule health awareness',
       description:
-        'Continuous checks confirm venue operating status and schedule validity. If a venue unexpectedly closes or schedule conflicts arise, Dayform flags the change and proposes a smooth adaptation.',
+        'On-demand live checks flag meaningful weather or operating changes for outdoor stops and prepare an adaptation for your review.',
     },
   ];
 
   return (
-    <section id="capabilities" className="capabilities-section">
-      <div className="capabilities-container">
-        {/* Header */}
-        <div className="capabilities-header">
-          <div className="section-eyebrow">
-            <IconShield size={14} className="eyebrow-icon" />
-            <span>PLANNING INTELLIGENCE</span>
+    <section id="capabilities" className="df-craft-section" aria-labelledby="craft-heading">
+      <div className="df-section-shell">
+        {/* Asymmetrical Editorial Lead Spread */}
+        <div className="df-craft-lead-spread">
+          <div className="df-craft-lead-copy">
+            <span className="df-section-eyebrow">Craft &amp; Reliability</span>
+            <h2 id="craft-heading" className="df-section-heading">
+              Soft editorial calm. <em>Serious planning logic underneath.</em>
+            </h2>
+            <p className="df-craft-lead-text">
+              Dayform pairs the warmth of a local lifestyle journal with deterministic scheduling—checking hours,
+              neighbourhood geography, transport legs, and Rand budgets before proposing your day.
+            </p>
+            <button type="button" className="df-btn-primary-forest" onClick={onStartPlanning}>
+              <span>Compose an itinerary</span>
+              <IconArrowRight size={15} />
+            </button>
           </div>
-          <h2 className="capabilities-heading">
-            Built for how days
-            <br />
-            <span className="serif-italic-accent">actually happen.</span>
-          </h2>
-          <p className="capabilities-subheading">
-            Search engines give you ten thousand links. Dayform gives you one coherent, verified plan.
-          </p>
+
+          <div className="df-craft-lead-gallery">
+            <figure className="df-craft-plate-primary">
+              <img
+                src="/images/editorial/cape-town-neighborhood-stroll.webp"
+                alt="Sunlit historic Cape Town street corner with pale sage shutters and Table Mountain beyond"
+                width={840}
+                height={472}
+                loading="lazy"
+                decoding="async"
+                className="df-craft-img"
+              />
+              <figcaption className="df-craft-caption">
+                Neighbourhood clustering · City Bowl, Atlantic Seaboard &amp; Southern Suburbs
+              </figcaption>
+            </figure>
+          </div>
         </div>
 
-        {/* Feature Grid */}
-        <div className="capabilities-grid">
-          {capabilities.map((cap, i) => (
-            <div key={i} className="capability-card">
-              <div className="cap-top-row">
-                <div className="cap-icon-wrapper">{cap.icon}</div>
-                <span className="cap-tag">{cap.tag}</span>
+        {/* Numbered Editorial Index (Replacing generic SaaS Bento cards) */}
+        <div className="df-craft-index-grid">
+          {editorialPillars.map((pillar) => (
+            <article key={pillar.index} className={`df-craft-entry tone-${pillar.tone}`}>
+              <div className="df-craft-entry-top">
+                <span className="df-craft-num">{pillar.index}</span>
+                <span className="df-craft-kicker">
+                  {pillar.icon}
+                  <span>{pillar.kicker}</span>
+                </span>
               </div>
-              <h3 className="cap-title">{cap.title}</h3>
-              <p className="cap-desc">{cap.description}</p>
-            </div>
+              <h3 className="df-craft-title">{pillar.title}</h3>
+              <p className="df-craft-desc">{pillar.description}</p>
+            </article>
           ))}
         </div>
 
-        {/* Bottom Banner */}
-        <div className="capabilities-bottom-banner">
-          <div className="banner-text">
-            <h3 className="banner-title">Experience intelligent planning today.</h3>
-            <p className="banner-desc">Describe any outing, celebration, or weekend plan in plain language.</p>
+        {/* Closing Editorial Invitation */}
+        <div className="df-craft-closing-band">
+          <div className="df-closing-copy">
+            <span className="df-closing-kicker">Dayform · Cape Town</span>
+            <h3 className="df-closing-title">Where would you like the day to take you?</h3>
+            <p className="df-closing-sub">
+              Start with a plain sentence—a morning coffee, an ocean walk, or an evening table for two.
+            </p>
           </div>
-          <button
-            type="button"
-            className="banner-cta-button"
-            onClick={onStartPlanning}
-          >
-            <span>Plan an intention</span>
-            <span className="banner-arrow">→</span>
+          <button type="button" className="df-btn-ivory-on-forest" onClick={onStartPlanning}>
+            <span>Begin in the composer</span>
+            <IconArrowRight size={16} />
           </button>
         </div>
       </div>
