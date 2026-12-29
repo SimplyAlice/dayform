@@ -38,6 +38,11 @@ class PlanningInformationService:
         """Metadata describing whether the active provider is live or a fixture."""
         return self._provider.source
 
+    @property
+    def last_outcome(self) -> str:
+        """Internal discovery outcome status reported by the underlying provider."""
+        return str(getattr(self._provider, "last_outcome", "ok"))
+
     async def search_places(self, criteria: OptionSearchCriteria) -> list[Place]:
         return await self._provider.find_places(criteria)
 

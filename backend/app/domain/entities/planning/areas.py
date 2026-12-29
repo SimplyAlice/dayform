@@ -132,6 +132,153 @@ NAMED_AREAS: dict[str, AreaScope] = {
         anchor_localities=("kirstenbosch", "newlands"),
         radius_km=2.0,
     ),
+    "false bay": AreaScope(
+        label="False Bay",
+        localities=(
+            "false bay",
+            "muizenberg",
+            "st james",
+            "kalk bay",
+            "fish hoek",
+            "glencairn",
+            "simon's town",
+            "simons town",
+            "boulders",
+            "boulders beach",
+        ),
+        anchor_localities=("muizenberg", "kalk bay", "fish hoek", "simon's town"),
+        radius_km=4.0,
+    ),
+    "south peninsula": AreaScope(
+        label="South Peninsula",
+        localities=(
+            "south peninsula",
+            "noordhoek",
+            "kommetjie",
+            "scarborough",
+            "cape point",
+            "simon's town",
+            "simons town",
+            "boulders",
+            "boulders beach",
+            "glencairn",
+            "fish hoek",
+            "kalk bay",
+            "st james",
+            "muizenberg",
+            "hout bay",
+        ),
+        anchor_localities=("noordhoek", "kommetjie", "scarborough", "simon's town", "kalk bay", "hout bay"),
+        radius_km=4.5,
+    ),
+    "khayelitsha": AreaScope(
+        label="Khayelitsha",
+        localities=(
+            "khayelitsha",
+            "ilitha park",
+            "harare",
+            "makhaza",
+            "site b",
+            "site c",
+            "kuyasa",
+        ),
+        anchor_localities=("khayelitsha", "ilitha park", "harare", "makhaza", "site c"),
+        radius_km=4.8,
+    ),
+    "mitchells plain": AreaScope(
+        label="Mitchells Plain",
+        localities=(
+            "mitchells plain",
+            "westridge",
+            "rocklands",
+            "portlands",
+            "lentegeur",
+            "strandfontein",
+            "mnandi beach",
+        ),
+        anchor_localities=("mitchells plain", "westridge", "rocklands", "lentegeur", "strandfontein"),
+        radius_km=4.5,
+    ),
+    "athlone": AreaScope(
+        label="Athlone",
+        localities=(
+            "athlone",
+            "gatesville",
+            "rylands",
+            "crawford",
+            "bridgetown",
+            "heideveld",
+        ),
+        anchor_localities=("athlone", "gatesville", "rylands", "crawford"),
+        radius_km=3.0,
+    ),
+    "gugulethu": AreaScope(
+        label="Gugulethu",
+        localities=("gugulethu",),
+        anchor_localities=("gugulethu",),
+        radius_km=2.8,
+    ),
+    "langa": AreaScope(
+        label="Langa",
+        localities=("langa",),
+        anchor_localities=("langa",),
+        radius_km=2.0,
+    ),
+    "nyanga": AreaScope(
+        label="Nyanga",
+        localities=("nyanga", "crossroads"),
+        anchor_localities=("nyanga", "crossroads"),
+        radius_km=2.6,
+    ),
+    "philippi": AreaScope(
+        label="Philippi",
+        localities=("philippi", "philippi east", "philippi village", "browns farm"),
+        anchor_localities=("philippi", "philippi east", "browns farm"),
+        radius_km=3.5,
+    ),
+    "delft": AreaScope(
+        label="Delft",
+        localities=("delft", "delft south", "voorbrug"),
+        anchor_localities=("delft", "delft south"),
+        radius_km=3.5,
+    ),
+    "cape flats": AreaScope(
+        label="Cape Flats",
+        localities=(
+            "cape flats",
+            "langa",
+            "gugulethu",
+            "khayelitsha",
+            "nyanga",
+            "crossroads",
+            "mitchells plain",
+            "athlone",
+            "gatesville",
+            "rylands",
+            "philippi",
+            "philippi east",
+            "delft",
+            "bonteheuwel",
+            "manenberg",
+            "hanover park",
+            "heideveld",
+            "elsies river",
+            "belhar",
+            "grassy park",
+            "lotus river",
+        ),
+        anchor_localities=(
+            "langa",
+            "gugulethu",
+            "khayelitsha",
+            "mitchells plain",
+            "athlone",
+            "philippi",
+            "delft",
+            "nyanga",
+        ),
+        radius_km=5.5,
+    ),
 }
 
 LANDMARK_AREAS = frozenset(
@@ -181,6 +328,15 @@ def resolve_area_scope(area: str | None) -> AreaScope | None:
         return AreaScope(label=area.strip(), localities=street)
     if len(_words(clean)) == 0:
         return None
+    from app.infrastructure.mobility.geo import CAPE_TOWN_LOCATIONS
+
+    if clean in CAPE_TOWN_LOCATIONS:
+        return AreaScope(
+            label=area.strip(),
+            localities=(clean,),
+            anchor_localities=(clean,),
+            radius_km=2.5,
+        )
     return AreaScope(label=area.strip(), localities=(clean,))
 
 
@@ -272,6 +428,21 @@ def classify_in_area(
                 AreaStatus.MATCH, f"Located in {locality}, which is in the {scope.label}"
             )
         if locality in CAPE_TOWN_LOCATIONS:
+            # Guard against OSM municipal postal-district misattribution (e.g.
+            # Gugulethu Seven Memorial tagged with "Elsiesriver" >4 km away).
+            if latitude is not None and longitude is not None and scope.radius_km > 0:
+                from app.infrastructure.mobility.geo import haversine_distance_km
+
+                dist_to_named_locality = haversine_distance_km(
+                    (latitude, longitude), CAPE_TOWN_LOCATIONS[locality]
+                )
+                if dist_to_named_locality > 4.0:
+                    distances = _anchor_distances_km(scope, latitude, longitude)
+                    if distances and distances[0] <= scope.radius_km:
+                        return AreaVerdict(
+                            AreaStatus.MATCH,
+                            f"Coordinates sit about {distances[0]:.1f} km inside {scope.label}",
+                        )
             return AreaVerdict(
                 AreaStatus.OUTSIDE,
                 f"Located in {locality}, which is not in the {scope.label}",

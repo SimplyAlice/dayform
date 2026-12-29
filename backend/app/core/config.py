@@ -807,6 +807,16 @@ class Settings(BaseSettings):
     openstreetmap_timeout_seconds: float = Field(
         default=3.0, description="HTTP timeout for live OSM geocoder queries."
     )
+    osm_user_agent: str = Field(
+        default="Dayform-CapeTownPlanner/1.0 (+https://dayform-lavo.netlify.app)",
+        description="Identifying User-Agent sent to OpenStreetMap / Photon / Overpass providers.",
+    )
+    nominatim_min_interval_seconds: float = Field(
+        default=1.1,
+        ge=0.0,
+        le=10.0,
+        description="Minimum spacing between outbound Nominatim requests per backend process.",
+    )
 
     # M16 live mobility feeds. Maps a mobility provider id (e.g. "myciti") to the
     # URL of a public JSON service-status feed. Empty by default: a provider with

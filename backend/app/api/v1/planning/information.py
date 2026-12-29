@@ -4,8 +4,8 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query, Response
+from pydantic import BaseModel, Field
 
 from app.api.deps import get_planning_decision_service, get_planning_information_service
 from app.api.v1.auth import get_current_user
@@ -41,6 +41,10 @@ class PlaceRead(BaseModel):
     freshness: str = "fixture"
     verified_at: str | None = None
     source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    phone: str | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
     def from_entity(cls, place: Place) -> PlaceRead:
@@ -58,12 +62,15 @@ class ActivityRead(BaseModel):
     duration_minutes: int
     minimum_group_size: int
     maximum_group_size: int | None
-    metadata: dict[str, str]
     source: str
     address: str | None = None
     freshness: str = "fixture"
     verified_at: str | None = None
     source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    phone: str | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
     def from_entity(cls, activity: Activity) -> ActivityRead:
@@ -81,6 +88,7 @@ class SearchResponse(BaseModel):
 
 class PlaceSearchResponse(SearchResponse):
     items: list[PlaceRead]
+    provider_status: str = "ok"
 
 
 class ActivitySearchResponse(SearchResponse):
@@ -113,6 +121,9 @@ class DecisionCandidateRead(BaseModel):
     opening_hours: str | None = None
     phone: str | None = None
     source_url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
     reservation_url: str | None = None
     freshness: str | None = None
     verified_at: str | None = None
@@ -140,11 +151,14 @@ class DecisionCandidateRead(BaseModel):
             phone=candidate.phone,
             source_url=candidate.source_url,
             reservation_url=candidate.reservation_url,
-      freshness=candidate.freshness,
-        verified_at=candidate.verified_at,
-        attribution=candidate.attribution,
-        description=candidate.description,
-      )
+            freshness=candidate.freshness,
+            verified_at=candidate.verified_at,
+            attribution=candidate.attribution,
+            description=candidate.description,
+            latitude=candidate.latitude,
+            longitude=candidate.longitude,
+            metadata=dict(candidate.metadata),
+        )
 
 
 class RecommendationResponse(SearchResponse):
@@ -170,6 +184,30 @@ def _criteria(
 ) -> OptionSearchCriteria:
     return OptionSearchCriteria(location=location, category=category, maximum_cost=maximum_cost,
                                 group_size=group_size, maximum_duration_minutes=maximum_duration_minutes)
+
+
+@router.get("/discover", response_model=PlaceSearchResponse)
+async def discover_places(
+    response: Response,
+    service: Annotated[PlanningInformationService, Depends(get_planning_information_service)],
+    query: Annotated[str | None, Query(max_length=160)] = None,
+    location: Annotated[str | None, Query(max_length=120)] = None,
+    category: InformationCategory | None = None,
+) -> PlaceSearchResponse:
+    """Public read-only discovery endpoint mediating OSM lookups with per-process pacing."""
+    clean_query = query.strip() if query else ""
+    criteria = OptionSearchCriteria(
+        location=location.strip() if location and location.strip() else None,
+        category=category,
+        query_terms=(clean_query,) if clean_query else (),
+    )
+    results = await service.search_places(criteria)
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return PlaceSearchResponse(
+        **_envelope(service.source),
+        items=[PlaceRead.from_entity(item) for item in results],
+        provider_status=service.last_outcome,
+    )
 
 
 @router.get("/places", response_model=PlaceSearchResponse)

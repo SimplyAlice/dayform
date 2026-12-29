@@ -77,9 +77,17 @@ def _search_criteria(criteria: DecisionCriteria) -> OptionSearchCriteria:
     decision layer. The engine therefore evaluates the hard constraints
     itself and produces eligible and ineligible candidates with reasons.
     """
+    combined_terms: list[str] = []
+    seen_terms: set[str] = set()
+    for term in (*criteria.requested_places, *criteria.semantic_descriptors):
+        clean = term.strip()
+        if clean and clean.casefold() not in seen_terms:
+            combined_terms.append(clean)
+            seen_terms.add(clean.casefold())
+
     return OptionSearchCriteria(
         location=criteria.location,
         category=criteria.category,
         geographic_anchor="Cape Town",
-        query_terms=criteria.semantic_descriptors,
+        query_terms=tuple(combined_terms),
     )

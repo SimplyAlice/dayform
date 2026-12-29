@@ -349,16 +349,11 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
             h += 12
         elif meridiem == "am" and h == 12:
             h = 0
-        elif meridiem is None:
-            if is_deadline:
-                if 1 <= h <= 11:
-                    h += 12
-            elif is_evening:
-                if 1 <= h <= 11:
-                    h += 12
-            else:
-                if 1 <= h <= 6:
-                    h += 12
+        elif meridiem is None and (
+            ((is_deadline or is_evening) and 1 <= h <= 11)
+            or (not is_deadline and not is_evening and 1 <= h <= 6)
+        ):
+            h += 12
 
         return f"{h:02d}:{m:02d}"
 
@@ -567,24 +562,97 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
     NEIGHBORHOODS = {
         "sea point": "Sea Point",
         "camps bay": "Camps Bay",
+        "clifton": "Clifton",
+        "bantry bay": "Bantry Bay",
+        "mouille point": "Mouille Point",
+        "llandudno": "Llandudno",
+        "hout bay": "Hout Bay",
         "v&a": "Waterfront",
         "waterfront": "Waterfront",
         "bo-kaap": "Bo-Kaap",
+        "bo kaap": "Bo-Kaap",
+        "de waterkant": "De Waterkant",
         "gardens": "Gardens",
+        "oranjezicht": "Oranjezicht",
+        "tamboerskloof": "Tamboerskloof",
+        "vredehoek": "Vredehoek",
         "kloof street": "Kloof Street",
         "bree street": "Bree Street",
+        "long street": "Long Street",
         "constantia": "Constantia",
         "green point": "Green Point",
         "newlands": "Newlands",
         "woodstock": "Woodstock",
         "kalk bay": "Kalk Bay",
+        "st james": "St James",
+        "fish hoek": "Fish Hoek",
+        "glencairn": "Glencairn",
+        "simon's town": "Simon's Town",
+        "simons town": "Simon's Town",
+        "boulders beach": "Boulders",
+        "boulders": "Boulders",
+        "noordhoek": "Noordhoek",
+        "kommetjie": "Kommetjie",
+        "scarborough": "Scarborough",
+        "cape point": "Cape Point",
         "observatory": "Observatory",
         "city bowl": "City Bowl",
         "claremont": "Claremont",
+        "kenilworth": "Kenilworth",
+        "wynberg": "Wynberg",
+        "tokai": "Tokai",
+        "steenberg": "Steenberg",
         "rondebosch": "Rondebosch",
         "muizenberg": "Muizenberg",
         "kirstenbosch": "Kirstenbosch",
         "salt river": "Salt River",
+        "bloubergstrand": "Bloubergstrand",
+        "blouberg": "Bloubergstrand",
+        "table view": "Table View",
+        "langa": "Langa",
+        "gugulethu": "Gugulethu",
+        "khayelitsha": "Khayelitsha",
+        "ilitha park": "Ilitha Park",
+        "harare": "Harare",
+        "makhaza": "Makhaza",
+        "nyanga": "Nyanga",
+        "crossroads": "Crossroads",
+        "mitchells plain": "Mitchells Plain",
+        "westridge": "Westridge",
+        "strandfontein": "Strandfontein",
+        "athlone": "Athlone",
+        "gatesville": "Gatesville",
+        "rylands": "Rylands",
+        "crawford": "Crawford",
+        "philippi east": "Philippi East",
+        "philippi village": "Philippi",
+        "philippi": "Philippi",
+        "delft south": "Delft South",
+        "delft": "Delft",
+        "bonteheuwel": "Bonteheuwel",
+        "manenberg": "Manenberg",
+        "hanover park": "Hanover Park",
+        "heideveld": "Heideveld",
+        "elsies river": "Elsies River",
+        "belhar": "Belhar",
+        "mfuleni": "Mfuleni",
+        "blue downs": "Blue Downs",
+        "kuils river": "Kuils River",
+        "pinelands": "Pinelands",
+        "maitland": "Maitland",
+        "kensington": "Kensington",
+        "goodwood": "Goodwood",
+        "parow": "Parow",
+        "grassy park": "Grassy Park",
+        "lotus river": "Lotus River",
+        "ottery": "Ottery",
+        "retreat": "Retreat",
+        "ocean view": "Ocean View",
+        "masiphumelele": "Masiphumelele",
+        "imizamo yethu": "Imizamo Yethu",
+        "hangberg": "Hangberg",
+        "stellenbosch": "Stellenbosch",
+        "franschhoek": "Franschhoek",
     }
 
     @staticmethod
@@ -594,10 +662,11 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         # destination, so the origin clause is removed before area extraction.
         text = DeterministicUnderstandingEngine._strip_origin_clause(text)
         # Mask catalog venue proper names whose words overlap a street/suburb
-        # (e.g. "Kloof Street House" in Gardens or "The Bungalow Camps Bay" in
-        # Clifton) so naming the venue does not trigger an area mismatch.
+        # (e.g. "Kloof Street House" in Gardens, "The Bungalow Camps Bay" in
+        # Clifton, or "Rands Cape Town" in Khayelitsha) so naming the venue does
+        # not trigger an area mismatch.
         text_for_loc = re.sub(
-            r"\bkloof\s+street\s+house\b|\b(?:the\s+)?bungalow\s+camps\s+bay\b",
+            r"\bkloof\s+street\s+house\b|\b(?:the\s+)?bungalow\s+camps\s+bay\b|\brands\s+cape\s+town\b",
             " ",
             text,
             flags=re.IGNORECASE,
@@ -628,8 +697,8 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
 
         # General pattern "in/near/around [Candidate]"
         match = re.search(
-            r"\b(?:in|near|around)\s+([A-Za-z][A-Za-z\s-]*?)(?=\s+(?:for|with|on|this|next|around|maybe|under|budget)\b|[,.!?]|$)",
-            text,
+            r"\b(?:in|near|around)\s+([A-Za-z][A-Za-z\s'-]*?)(?=\s+(?:for|with|on|this|next|around|maybe|under|budget|saturday|sunday|monday|tuesday|wednesday|thursday|friday|today|tomorrow|tonight|morning|afternoon|evening|weekend|and)\b|[,.!?]|$)",
+            text_for_loc,
             re.IGNORECASE,
         )
         if match:
@@ -923,9 +992,10 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         lower = text.lower()
         preferences: list[str] = []
 
-        if "not_too_fancy" not in exclusions:
-            if re.search(r"\b(?:fancy|upscale|fine dining|high end)\b", lower):
-                preferences.append("fancy")
+        if "not_too_fancy" not in exclusions and re.search(
+            r"\b(?:fancy|upscale|fine dining|high end)\b", lower
+        ):
+            preferences.append("fancy")
 
         if re.search(r"\b(?:somewhere nice|nice place|something nice|nice)\b", lower):
             preferences.append("nice")
@@ -951,9 +1021,10 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         if re.search(r"\b(?:aesthetic|scenic|pretty|view)\b", lower):
             preferences.append("aesthetic")
 
-        if "no_outdoors" not in exclusions:
-            if re.search(r"\b(?:outdoors|nature|in the sun|open air)\b", lower):
-                preferences.append("outdoors")
+        if "no_outdoors" not in exclusions and re.search(
+            r"\b(?:outdoors|nature|in the sun|open air)\b", lower
+        ):
+            preferences.append("outdoors")
 
         if re.search(r"\b(?:cultural|culture|historic|history|museum|artsy)\b", lower):
             preferences.append("cultural")
@@ -1008,9 +1079,12 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         joined_prefs = " ".join(preferences).lower().replace("_", " ")
         for slug in ("outdoor", "family_friendly", "vegetarian"):
             requirement = requirement_by_slug(slug)
-            if requirement is not None and requirement not in found:
-                if slug in joined_prefs or slug.replace("_", " ") in joined_prefs:
-                    found.append(requirement)
+            if (
+                requirement is not None
+                and requirement not in found
+                and (slug in joined_prefs or slug.replace("_", " ") in joined_prefs)
+            ):
+                found.append(requirement)
 
         return found
 
@@ -1033,29 +1107,47 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
                 if cat not in categories:
                     categories.append(cat)
 
-        if re.search(r"\b(?:food|eat|dinner|lunch|breakfast|brunch|tasting|drinks|cocktail|restaurant|cafe|coffee)\b", lower) or "food_focused" in preferences:
-            if InformationCategory.FOOD not in categories:
-                categories.append(InformationCategory.FOOD)
+        if (
+            re.search(
+                r"\b(?:food|eat|dinner|lunch|breakfast|brunch|tasting|drinks|cocktail|restaurant|cafe|coffee)\b",
+                lower,
+            )
+            or "food_focused" in preferences
+        ) and InformationCategory.FOOD not in categories:
+            categories.append(InformationCategory.FOOD)
 
-        if re.search(r"\b(?:walk|hike|park|garden|nature|beach|scenic)\b", lower) or "outdoors" in preferences:
-            if InformationCategory.NATURE not in categories:
-                categories.append(InformationCategory.NATURE)
+        if (
+            re.search(r"\b(?:walk|hike|park|garden|nature|beach|scenic)\b", lower)
+            or "outdoors" in preferences
+        ) and InformationCategory.NATURE not in categories:
+            categories.append(InformationCategory.NATURE)
 
-        if re.search(r"\b(?:culture|cultural|history|museum|art|heritage|guided)\b", lower) or "cultural" in preferences:
-            if InformationCategory.CULTURE not in categories:
-                categories.append(InformationCategory.CULTURE)
+        if (
+            re.search(r"\b(?:culture|cultural|history|museum|art|heritage|guided)\b", lower)
+            or "cultural" in preferences
+        ) and InformationCategory.CULTURE not in categories:
+            categories.append(InformationCategory.CULTURE)
 
-        if re.search(r"\b(?:movie|theatre|theater|show|music|live|comedy|entertainment)\b", lower):
-            if InformationCategory.ENTERTAINMENT not in categories:
-                categories.append(InformationCategory.ENTERTAINMENT)
+        if (
+            re.search(
+                r"\b(?:movie|theatre|theater|show|music|live|comedy|entertainment)\b",
+                lower,
+            )
+            and InformationCategory.ENTERTAINMENT not in categories
+        ):
+            categories.append(InformationCategory.ENTERTAINMENT)
 
-        if re.search(r"\b(?:spa|massage|wellness|relax)\b", lower):
-            if InformationCategory.WELLNESS not in categories:
-                categories.append(InformationCategory.WELLNESS)
+        if (
+            re.search(r"\b(?:spa|massage|wellness|relax)\b", lower)
+            and InformationCategory.WELLNESS not in categories
+        ):
+            categories.append(InformationCategory.WELLNESS)
 
-        if re.search(r"\b(?:market|shopping|mall|boutique)\b", lower):
-            if InformationCategory.SHOPPING not in categories:
-                categories.append(InformationCategory.SHOPPING)
+        if (
+            re.search(r"\b(?:market|shopping|mall|boutique)\b", lower)
+            and InformationCategory.SHOPPING not in categories
+        ):
+            categories.append(InformationCategory.SHOPPING)
 
         # Only when the user did NOT name a specific experience may "fun" /
         # "activity" wording broaden to generic food/culture/nature. Once a real
@@ -1118,13 +1210,79 @@ class DeterministicUnderstandingEngine(PlanningUnderstandingPort):
         (r"\blion(?:'s)?\s+head\s+trail\b", "Lion's Head Trail"),
     )
 
+    _DYNAMIC_VENUE_PATTERN = re.compile(
+        r"\b((?:The\s+)?[A-Z][A-Za-z0-9'&.-]*(?:\s+[A-Z][A-Za-z0-9'&.-]*){0,4}\s+"
+        r"(?i:Art\s+Gallery|Gallery|Bookshop|Bookstore|Books|Botanical\s+Garden|Heritage\s+Museum|Museum|"
+        r"Cultural\s+Cent(?:re|er)|Arts\s+Cent(?:re|er)|Community\s+Cent(?:re|er)|Community\s+Hall|"
+        r"Memorial|Monument|Shisanyama|Braai(?:\s+Place)?|Nyama(?:\s+Shop)?|Roadhouse|Fisheries|"
+        r"Roastery|Bakery|Caf[eé]|Caff[eé]|Kafe|Coffee(?:\s+Co|\s+Shop|\s+Roasters)?|"
+        r"Bistro|Kitchen|Market|Theatre|Cinema|Ceramics|Studio|Winery|Wine\s+Estate|"
+        r"Village|Cent(?:re|er)|Cape\s+Town|Aquarium|Sanctuary|Foodbarn))\b"
+    )
+    _NON_VENUE_PHRASE_PREFIXES = frozenset(
+        {
+            "visit",
+            "explore",
+            "find",
+            "plan",
+            "morning",
+            "afternoon",
+            "evening",
+            "saturday",
+            "sunday",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "weekend",
+            "cape town",
+            "southern suburbs",
+            "atlantic seaboard",
+            "city bowl",
+            "false bay",
+            "south peninsula",
+        }
+    )
+
     @staticmethod
     def _extract_requested_places(text: str) -> tuple[str, ...]:
         lower = text.lower()
         found: list[str] = []
+        seen_lower: set[str] = set()
         for pattern, canonical in DeterministicUnderstandingEngine.NAMED_CATALOG_VENUES:
-            if re.search(pattern, lower) and canonical not in found:
+            if re.search(pattern, lower) and canonical.casefold() not in seen_lower:
                 found.append(canonical)
+                seen_lower.add(canonical.casefold())
+
+        # Dynamically recognize explicit Title-Case venue requests outside the static catalog
+        # (e.g., "Ink Box Art Gallery", "Clarke's Bookshop", "The Foodbarn Bakery").
+        known_areas = {
+            k.casefold() for k in DeterministicUnderstandingEngine.NEIGHBORHOODS
+        } | {v.casefold() for v in DeterministicUnderstandingEngine.NEIGHBORHOODS.values()}
+        for match in DeterministicUnderstandingEngine._DYNAMIC_VENUE_PATTERN.finditer(text):
+            raw_candidate = re.sub(r"\s+", " ", match.group(1)).strip(" .,;!?")
+            # Strip leading action verbs if accidentally capitalized at sentence start
+            tokens = raw_candidate.split()
+            while (
+                len(tokens) > 2
+                and tokens[0].casefold()
+                in DeterministicUnderstandingEngine._NON_VENUE_PHRASE_PREFIXES
+            ):
+                tokens = tokens[1:]
+            cleaned = " ".join(tokens)
+            clean_low = cleaned.casefold()
+            if (
+                not cleaned
+                or len(tokens) < 2
+                or clean_low in seen_lower
+                or clean_low in known_areas
+                or clean_low in DeterministicUnderstandingEngine._NON_VENUE_PHRASE_PREFIXES
+            ):
+                continue
+            found.append(cleaned)
+            seen_lower.add(clean_low)
+
         return tuple(found)
 
     @staticmethod

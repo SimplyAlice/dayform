@@ -18,10 +18,10 @@ from app.domain.entities.mobility.models import (
 )
 from app.domain.ports.mobility.ports import MobilityProviderPort
 from app.infrastructure.mobility.geo import (
-    CAPE_TOWN_LOCATIONS,
     address_serves_place,
     estimate_network_distance_km,
     place_within_radius_km,
+    resolve_locality,
 )
 
 PRASA_LINES = [
@@ -74,6 +74,25 @@ PRASA_LINES = [
             "strand",
         ],
     },
+    {
+        "line": "Central Line",
+        "stations": [
+            "cape town",
+            "cape town station",
+            "woodstock",
+            "salt river",
+            "maitland",
+            "pinelands",
+            "langa",
+            "bonteheuwel",
+            "heideveld",
+            "nyanga",
+            "philippi",
+            "lentegeur",
+            "mitchells plain",
+            "khayelitsha",
+        ],
+    },
 ]
 
 # Approximate station centroids, used only for "is this station near this
@@ -115,6 +134,14 @@ STATION_COORDINATES: dict[str, tuple[float, float]] = {
     "bellville": (-33.8992, 18.6292),
     "kuils river": (-33.8401, 18.6801),
     "strand": (-34.1001, 18.8301),
+    "langa": (-33.9442, 18.5269),
+    "bonteheuwel": (-33.9495, 18.5520),
+    "heideveld": (-33.9630, 18.5510),
+    "nyanga": (-33.9912, 18.5831),
+    "philippi": (-34.0050, 18.5875),
+    "lentegeur": (-34.0355, 18.6145),
+    "mitchells plain": (-34.0486, 18.6065),
+    "khayelitsha": (-34.0406, 18.6674),
 }
 
 # A station "serves" an address inside this radius. Roughly a 20 minute walk,
@@ -141,7 +168,7 @@ class PrasaProvider(MobilityProviderPort):
             auth_required=False,
             official_source_url="https://www.prasa.com",
             is_enabled=True,
-            notes="Official Western Cape commuter train schedules for Southern and Northern lines. Live track status is not published via public API, so live status is explicitly marked unknown.",
+            notes="Official Western Cape commuter train schedules for Southern, Northern, and Central lines. Live track status is not published via public API, so live status is explicitly marked unknown.",
         )
 
     def _station_serves(self, address: str, station: str) -> bool:
@@ -170,22 +197,55 @@ class PrasaProvider(MobilityProviderPort):
         return False
 
     async def get_options(self, requirement: MobilityRequirement) -> list[MobilityOption]:
+        orig_loc = resolve_locality(requirement.origin)
+        dest_loc = resolve_locality(requirement.destination)
+        if orig_loc and dest_loc and orig_loc == dest_loc:
+            return []
+
         matching_lines = []
         for line_info in PRASA_LINES:
-            # A line only applies when it actually has stations serving both ends. Matching on
-            # the city name would claim a rail route for every Cape Town address.
-            has_orig = any(
-                self._station_serves(requirement.origin, st) for st in line_info["stations"]
-            )
-            has_dest = any(
-                self._station_serves(requirement.destination, st)
+            # A line only applies when it actually has distinct stations serving both ends.
+            orig_stations = {
+                st for st in line_info["stations"] if self._station_serves(requirement.origin, st)
+            }
+            dest_stations = {
+                st
                 for st in line_info["stations"]
-            )
-            if has_orig and has_dest:
+                if self._station_serves(requirement.destination, st)
+            }
+            if orig_stations and dest_stations and any(
+                o != d for o in orig_stations for d in dest_stations
+            ):
                 matching_lines.append(line_info)
 
         if not matching_lines:
             return []
+
+        # Prefer lines that directly serve the destination/origin by station name
+        # over lines that only match via the 3 km walking-radius fallback
+        # (e.g. Langa sits directly on the Central Line even though Pinelands/Observatory
+        # lie near the edge of the walking radius on other lines).
+        direct_dest_lines = [
+            line_info
+            for line_info in matching_lines
+            if any(
+                address_serves_place(requirement.destination, st)
+                for st in line_info["stations"]
+            )
+        ]
+        if direct_dest_lines:
+            matching_lines = direct_dest_lines
+
+        direct_orig_lines = [
+            line_info
+            for line_info in matching_lines
+            if any(
+                address_serves_place(requirement.origin, st)
+                for st in line_info["stations"]
+            )
+        ]
+        if direct_orig_lines:
+            matching_lines = direct_orig_lines
 
         distance_km = estimate_network_distance_km(
             requirement.origin,
@@ -216,11 +276,14 @@ class PrasaProvider(MobilityProviderPort):
         for line_info in matching_lines:
             line_name = line_info["line"]
             evidence = MobilityEvidence(
-                claim=f"Scheduled Metrorail service on the {line_name}. Standard zonal single fare applied.",
-                source="PRASA Western Cape Official Timetable",
+                claim=(
+                    f"Static PRASA Western Cape corridor reference & estimated zonal fare band "
+                    f"for the {line_name} (live track/service status unverified)."
+                ),
+                source="Static PRASA Western Cape Corridor Reference",
                 source_type=MobilitySourceType.OFFICIAL_TIMETABLE,
                 observed_at=datetime.now(UTC),
-                confidence=0.75,
+                confidence=0.70,
                 relevant_provider="prasa_metrorail",
                 relevant_route_or_stop=line_name,
             )
@@ -247,10 +310,10 @@ class PrasaProvider(MobilityProviderPort):
                 live_status=MobilityLiveStatus.UNKNOWN,
                 booking_capability=BookingCapability.NO_BOOKING,
                 booking_url="https://www.prasa.com",
-                source="PRASA Western Cape Official Timetable",
+                source="Static PRASA Western Cape Corridor Reference (live status unverified)",
                 source_type=MobilitySourceType.OFFICIAL_TIMETABLE,
                 retrieved_at=datetime.now(UTC),
-                confidence=0.75,
+                confidence=0.70,
                 evidence=[evidence],
                 summary=f"Metrorail {line_name} (~{duration_minutes} min, R{fare:.2f})",
             )

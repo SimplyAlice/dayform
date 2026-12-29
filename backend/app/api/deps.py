@@ -29,12 +29,12 @@ from app.application.documents.ports import (
 from app.application.documents.resume_generation_service import ResumeGenerationService
 from app.application.jobs.ingestion_service import JobIngestionService
 from app.application.jobs.ports import JobRepository, JobSourceAdapter
-from app.application.operations.action_recommendation import ActionRecommendationService
-from app.application.operations.incident_investigation import IncidentInvestigationService
-from app.application.operations.operations_service import OperationsService
 from app.application.mobility.live_service import LiveMobilityService, LiveStatusRegistry
 from app.application.mobility.registry import MobilityProviderRegistry
 from app.application.mobility.service import MobilityService
+from app.application.operations.action_recommendation import ActionRecommendationService
+from app.application.operations.incident_investigation import IncidentInvestigationService
+from app.application.operations.operations_service import OperationsService
 from app.application.planning.adaptation_service import PlanAdaptationService
 from app.application.planning.decision_service import PlanningDecisionService
 from app.application.planning.execution_service import PlanExecutionService
@@ -44,7 +44,11 @@ from app.application.planning.live_intelligence_service import LiveIntelligenceS
 from app.application.planning.mobility_planning_service import MobilityPlanningService
 from app.application.planning.orchestration_service import ItineraryOrchestrator
 from app.application.planning.planning_service import PlanningService
-from app.application.planning.ports import PlanningInformationProvider, PlanningUnderstandingPort, PlanRepository
+from app.application.planning.ports import (
+    PlanningInformationProvider,
+    PlanningUnderstandingPort,
+    PlanRepository,
+)
 from app.application.planning.selection_service import PlanSelectionService
 from app.application.planning.understanding_service import DeterministicUnderstandingEngine
 from app.application.profile.ports import ProfileRepository
@@ -358,6 +362,8 @@ def get_planning_information_provider(
         return CapeTownFixtureInformationProvider()
     return OpenStreetMapInformationProvider(
         timeout_seconds=settings.openstreetmap_timeout_seconds,
+        user_agent=settings.osm_user_agent,
+        nominatim_min_interval_seconds=settings.nominatim_min_interval_seconds,
     )
 
 
@@ -423,7 +429,7 @@ def get_mobility_service(
 
 def get_mobility_planning_service(
     mobility_service: Annotated[MobilityService, Depends(get_mobility_service)],
-    live_mobility_service: Annotated["LiveMobilityService", Depends(get_live_mobility_service)],
+    live_mobility_service: Annotated[LiveMobilityService, Depends(get_live_mobility_service)],
 ) -> MobilityPlanningService:
     return MobilityPlanningService(mobility_service, live_mobility_service)
 

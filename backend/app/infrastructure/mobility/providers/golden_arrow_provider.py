@@ -29,8 +29,47 @@ GABS_HUBS = [
     "salt river",
     "mowbray",
     "athlone",
+    "gatesville",
+    "rylands",
+    "crawford",
+    "bridgetown",
     "mitchells plain",
+    "westridge",
+    "rocklands",
+    "portlands",
+    "lentegeur",
+    "strandfontein",
     "khayelitsha",
+    "ilitha park",
+    "harare",
+    "makhaza",
+    "kuyasa",
+    "site b",
+    "site c",
+    "langa",
+    "gugulethu",
+    "nyanga",
+    "crossroads",
+    "philippi",
+    "philippi east",
+    "philippi village",
+    "browns farm",
+    "delft",
+    "delft south",
+    "voorbrug",
+    "bonteheuwel",
+    "manenberg",
+    "hanover park",
+    "heideveld",
+    "elsies river",
+    "belhar",
+    "parow",
+    "goodwood",
+    "retreat",
+    "grassy park",
+    "lotus river",
+    "ottery",
+    "kuils river",
     "atlantis",
 ]
 
@@ -58,12 +97,13 @@ class GoldenArrowProvider(MobilityProviderPort):
         )
 
     async def get_options(self, requirement: MobilityRequirement) -> list[MobilityOption]:
-        # GABS only claims a journey when both ends are served by a GABS hub. Matching on the
-        # city name would claim a bus route for every Cape Town address.
-        has_orig = any(address_serves_place(requirement.origin, hub) for hub in GABS_HUBS)
-        has_dest = any(address_serves_place(requirement.destination, hub) for hub in GABS_HUBS)
+        # GABS only claims a journey between distinct served hubs separated by at least 1.8 km.
+        orig_hubs = {hub for hub in GABS_HUBS if address_serves_place(requirement.origin, hub)}
+        dest_hubs = {
+            hub for hub in GABS_HUBS if address_serves_place(requirement.destination, hub)
+        }
 
-        if not (has_orig and has_dest):
+        if not (orig_hubs and dest_hubs and any(o != d for o in orig_hubs for d in dest_hubs)):
             return []
 
         distance_km = estimate_network_distance_km(
@@ -72,6 +112,8 @@ class GoldenArrowProvider(MobilityProviderPort):
             requirement.origin_coordinates,
             requirement.destination_coordinates,
         )
+        if distance_km < 1.8:
+            return []
 
         duration_minutes = max(15, int(round((distance_km / 20.0) * 60)) + 6)
         dep_time = requirement.departure_time or datetime.now(UTC)

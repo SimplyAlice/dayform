@@ -1,7 +1,7 @@
 """Tests for OpenStreetMapInformationProvider."""
+import urllib.error
 from decimal import Decimal
 from unittest.mock import patch
-import urllib.error
 
 import pytest
 
@@ -126,26 +126,31 @@ async def test_live_network_populates_shared_cache_and_resolves_get_place() -> N
     cache_key = "observatory:None"
     had_prev = cache_key in _SHARED_LIVE_OSM_CACHE
     prev_val = _SHARED_LIVE_OSM_CACHE.get(cache_key)
-    payload = [
-        {
-            "class": "highway",
-            "type": "residential",
-            "name": "Lower Main Road",
-            "display_name": "Lower Main Road, Observatory, Cape Town",
-            "lat": "-33.9380",
-            "lon": "18.4700",
-            "address": {"road": "Lower Main Road", "suburb": "Observatory"},
-        },
-        {
-            "class": "amenity",
-            "type": "cafe",
-            "name": "Obz Corner Cafe",
-            "display_name": "Obz Corner Cafe, Lower Main Rd, Observatory, Cape Town",
-            "lat": "-33.9389",
-            "lon": "18.4694",
-            "address": {"amenity": "Obz Corner Cafe", "suburb": "Observatory"},
-        },
-    ]
+    payload = {
+        "elements": [
+            {
+                "type": "way",
+                "id": 1001,
+                "center": {"lat": -33.9380, "lon": 18.4700},
+                "tags": {
+                    "highway": "residential",
+                    "name": "Lower Main Road",
+                    "addr:suburb": "Observatory",
+                },
+            },
+            {
+                "type": "node",
+                "id": 1002,
+                "lat": -33.9389,
+                "lon": 18.4694,
+                "tags": {
+                    "amenity": "cafe",
+                    "name": "Obz Corner Cafe",
+                    "addr:suburb": "Observatory",
+                },
+            },
+        ]
+    }
 
     mock_response = MagicMock()
     mock_response.__enter__.return_value = mock_response
@@ -155,7 +160,19 @@ async def test_live_network_populates_shared_cache_and_resolves_get_place() -> N
     try:
         _SHARED_LIVE_OSM_CACHE.pop(cache_key, None)
         online_provider = OpenStreetMapInformationProvider(enable_network=True, timeout_seconds=0.5)
-        with patch("urllib.request.urlopen", return_value=mock_response):
+
+        def _route_obs(req: object, timeout: float | None = None) -> MagicMock:
+            del timeout
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "overpass-api.de" in url:
+                return mock_response
+            empty = MagicMock()
+            empty.__enter__.return_value = empty
+            empty.__exit__.return_value = False
+            empty.read.return_value = json.dumps({"features": []}).encode("utf-8")
+            return empty
+
+        with patch("urllib.request.urlopen", side_effect=_route_obs):
             places = await online_provider.find_places(OptionSearchCriteria(location="Observatory"))
 
         assert online_provider.source.is_live is True

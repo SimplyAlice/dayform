@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -18,7 +17,13 @@ from app.domain.entities.mobility.models import (
     ProviderCapability,
 )
 from app.domain.ports.mobility.ports import MobilityProviderPort
-from app.infrastructure.mobility.geo import address_serves_place, estimate_network_distance_km
+from app.infrastructure.mobility.geo import (
+    address_serves_place,
+    estimate_network_distance_km,
+    resolve_locality,
+)
+
+_CITY_HUB_STOPS = frozenset({"civic centre", "cape town station", "cape town cbd", "city bowl"})
 
 MYCITI_ROUTES = [
     {
@@ -126,6 +131,47 @@ MYCITI_ROUTES = [
         ],
         "is_trunk": True,
         "is_airport": True,
+        "is_express_corridor": True,
+        "city_hubs": _CITY_HUB_STOPS,
+    },
+    {
+        "code": "D01",
+        "name": "Khayelitsha East – Civic Centre N2 Express",
+        "stops": [
+            "khayelitsha",
+            "ilitha park",
+            "kuyasa",
+            "site b",
+            "site c",
+            "makhaza",
+            "harare",
+            "civic centre",
+            "cape town station",
+            "cape town cbd",
+        ],
+        "is_trunk": True,
+        "is_express_corridor": True,
+        "city_hubs": _CITY_HUB_STOPS,
+    },
+    {
+        "code": "D03",
+        "name": "Mitchells Plain – Civic Centre N2 Express",
+        "stops": [
+            "mitchells plain",
+            "westridge",
+            "rocklands",
+            "portlands",
+            "lentegeur",
+            "strandfontein",
+            "colorado park",
+            "beacon valley",
+            "civic centre",
+            "cape town station",
+            "cape town cbd",
+        ],
+        "is_trunk": True,
+        "is_express_corridor": True,
+        "city_hubs": _CITY_HUB_STOPS,
     },
 ]
 
@@ -183,21 +229,41 @@ class MyCiTiProvider(MobilityProviderPort):
         )
 
     async def get_options(self, requirement: MobilityRequirement) -> list[MobilityOption]:
-        # Find routes that actually serve both ends. A route is only applicable when it has a
-        # stop in each address's locality; matching on the city name would claim a bus route
-        # for every Cape Town address.
+        orig_loc = resolve_locality(requirement.origin)
+        dest_loc = resolve_locality(requirement.destination)
+        if orig_loc and dest_loc and orig_loc == dest_loc:
+            return []
+
+        # Find routes that actually serve distinct stops at both ends. Express trunk
+        # corridors (D01/D03/A01) only connect city hubs to outer corridor stops,
+        # never intra-suburb local hops.
         matching_routes = []
         for route in MYCITI_ROUTES:
-            has_orig = any(address_serves_place(requirement.origin, stop) for stop in route["stops"])
-            has_dest = any(
-                address_serves_place(requirement.destination, stop) for stop in route["stops"]
-            )
-            if has_orig and has_dest:
-                matching_routes.append(route)
+            orig_stops = {
+                stop for stop in route["stops"] if address_serves_place(requirement.origin, stop)
+            }
+            dest_stops = {
+                stop
+                for stop in route["stops"]
+                if address_serves_place(requirement.destination, stop)
+            }
+            if not (orig_stops and dest_stops):
+                continue
+            if route.get("is_express_corridor"):
+                hubs: frozenset[str] = route["city_hubs"]
+                outer = set(route["stops"]) - hubs
+                orig_hub = bool(orig_stops & hubs)
+                dest_hub = bool(dest_stops & hubs)
+                orig_outer = bool(orig_stops & outer)
+                dest_outer = bool(dest_stops & outer)
+                if not ((orig_hub and dest_outer) or (orig_outer and dest_hub)):
+                    continue
+            elif not any(o != d for o in orig_stops for d in dest_stops):
+                continue
+            matching_routes.append(route)
 
-        # If no direct single route, check if journey is within Cape Town bus service area
+        # If no direct single route, check if journey connects distinct suburbs via Civic Centre
         if not matching_routes:
-            # Check if both ends match any known MyCiTi stops (allowing 1 transfer at Civic Centre)
             orig_match = any(
                 address_serves_place(requirement.origin, stop)
                 for r in MYCITI_ROUTES
@@ -208,8 +274,7 @@ class MyCiTiProvider(MobilityProviderPort):
                 for r in MYCITI_ROUTES
                 for stop in r["stops"]
             )
-            if orig_match and dest_match:
-                # Connected via Civic Centre hub
+            if orig_match and dest_match and not (orig_loc and dest_loc and orig_loc == dest_loc):
                 matching_routes.append(
                     {
                         "code": "Transfer via Civic Centre",
@@ -257,13 +322,13 @@ class MyCiTiProvider(MobilityProviderPort):
 
             evidence = MobilityEvidence(
                 claim=(
-                    f"Scheduled MyCiTi service ({route_code}). Fares calculated according to official "
-                    f"Mover distance bands ({'Peak' if is_peak else 'Off-Peak/Saver'})."
+                    f"Static MyCiTi corridor reference ({route_code}) with estimated Mover "
+                    f"distance-band fare ({'Peak' if is_peak else 'Off-Peak/Saver'}); live service status unverified."
                 ),
-                source="City of Cape Town / MyCiTi Official Timetable & Tariffs",
+                source="Static MyCiTi Corridor & Tariff Reference",
                 source_type=MobilitySourceType.OFFICIAL_TIMETABLE,
                 observed_at=datetime.now(UTC),
-                confidence=0.85,
+                confidence=0.75,
                 relevant_provider="myciti",
                 relevant_route_or_stop=route_code,
             )
@@ -289,10 +354,10 @@ class MyCiTiProvider(MobilityProviderPort):
                 live_status=MobilityLiveStatus.UNKNOWN,  # Truthful: no public live feed
                 booking_capability=BookingCapability.NO_BOOKING,
                 booking_url="https://www.myciti.org.za",
-                source="MyCiTi Official Schedules",
+                source="Static MyCiTi Corridor & Tariff Reference (live status unverified)",
                 source_type=MobilitySourceType.OFFICIAL_TIMETABLE,
                 retrieved_at=datetime.now(UTC),
-                confidence=0.85,
+                confidence=0.75,
                 evidence=[evidence],
                 summary=f"MyCiTi {route_code} ({route_name}) ~{duration_minutes} min, R{fare:.2f}",
             )
